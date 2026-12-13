@@ -29,8 +29,8 @@ enum MergeOutcome {
     FastForwarded(usize),
     CleanMerged { incoming: usize, new_head: String },
     DryCleanFf { incoming: usize, risk: DryRunRiskReport },
-    DryCleanMerge { incoming: usize, risk: DryRunRiskReport },
-    Conflict { incoming: usize, files: Vec<String>, risk: DryRunRiskReport },
+    DryCleanMerge { incoming: usize, explicit_base: Option<String>, risk: DryRunRiskReport },
+    Conflict { incoming: usize, explicit_base: Option<String>, files: Vec<String>, risk: DryRunRiskReport },
     Unrelated { local_cnt: usize, note: String },
     Skipped(String),
     Failed(String),
@@ -107,7 +107,8 @@ fn process_manual_repo(
             .parse::<usize>()
             .unwrap_or(0);
         if dry_run {
-            let risk = rom_verify::analyze_dry_run_merge(ws_root, &dir, &e.path, "HEAD", &target_sha);
+            let risk =
+                rom_verify::analyze_dry_run_merge(ws_root, &dir, &e.path, "HEAD", "HEAD", &target_sha);
             return mk(target_sha, MergeOutcome::DryCleanFf { incoming: cnt, risk });
         }
         let (rc, _, err) = run_cmd("git", &["merge", "--ff-only", &target_sha], &dir, None);
@@ -121,10 +122,27 @@ fn process_manual_repo(
         };
     }
 
-    // Check common ancestor (unrelated histories / shallow Lineage fork)
+    // Check common ancestor (normal shared history vs squashed-base Yasvara repo w/ local `old_rev`)
     let (rc_mb, mb_out, _) = git_nolazy(&dir, &["merge-base", "HEAD", &target_sha]);
-    let merge_base = mb_out.trim().to_string();
-    if rc_mb != 0 || merge_base.is_empty() {
+    let mut explicit_base: Option<String> = None;
+    let (merge_base, upstream_base) = if rc_mb == 0 && !mb_out.trim().is_empty() {
+        let mb = mb_out.trim().to_string();
+        (mb.clone(), mb)
+    } else if !e.old_rev.is_empty()
+        && git_nolazy(&dir, &["cat-file", "-e", &format!("{}^{{commit}}", e.old_rev)]).0 == 0
+    {
+        // Squashed-root Yasvara repo whose unmodified CLO/upstream base (`e.old_rev`) exists in .git:
+        // run explicit-base 3-way `merge-tree --merge-base=<old_rev>` and compute true upstream
+        // common ancestor `merge-base(old_rev, target_sha)` for pure incoming Gate-7 scanning!
+        let (rc_umb, umb_out, _) = git_nolazy(&dir, &["merge-base", &e.old_rev, &target_sha]);
+        let up_b = if rc_umb == 0 && !umb_out.trim().is_empty() {
+            umb_out.trim().to_string()
+        } else {
+            e.old_rev.clone()
+        };
+        explicit_base = Some(e.old_rev.clone());
+        (e.old_rev.clone(), up_b)
+    } else {
         let local_cnt = git_nolazy(&dir, &["rev-list", "--count", "HEAD"])
             .1
             .trim()
@@ -138,9 +156,14 @@ fn process_manual_repo(
                 note: format!("no common ancestor (shallow/Lineage base -> reset to {up_lbl} rev & cherry-pick local commits)"),
             },
         );
-    }
+    };
 
-    let incoming = git_nolazy(&dir, &["rev-list", "--count", &format!("HEAD..{target_sha}")])
+    let incoming_range = if explicit_base.is_some() {
+        format!("{upstream_base}..{target_sha}")
+    } else {
+        format!("HEAD..{target_sha}")
+    };
+    let incoming = git_nolazy(&dir, &["rev-list", "--count", &incoming_range])
         .1
         .trim()
         .parse::<usize>()
@@ -148,17 +171,36 @@ fn process_manual_repo(
 
     // Pure in-memory 3-way merge check!
     // Allow lazy blob fetch ONLY during merge-tree itself (never unbounded commit history).
-    let (rc_mt, mt_out, mt_err) =
-        run_cmd("git", &["merge-tree", "--write-tree", "HEAD", &target_sha], &dir, None);
+    let base_arg = explicit_base.as_ref().map(|b| format!("--merge-base={b}"));
+    let (rc_mt, mt_out, mt_err) = if let Some(ref ba) = base_arg {
+        run_cmd(
+            "git",
+            &["merge-tree", "--write-tree", ba, "HEAD", &target_sha],
+            &dir,
+            None,
+        )
+    } else {
+        run_cmd("git", &["merge-tree", "--write-tree", "HEAD", &target_sha], &dir, None)
+    };
     if rc_mt != 0 {
         let files = parse_conflict_lines(&mt_out);
         if !files.is_empty() {
             let risk = if dry_run {
-                rom_verify::analyze_dry_run_merge(ws_root, &dir, &e.path, &merge_base, &target_sha)
+                rom_verify::analyze_dry_run_merge(
+                    ws_root,
+                    &dir,
+                    &e.path,
+                    &merge_base,
+                    &upstream_base,
+                    &target_sha,
+                )
             } else {
                 DryRunRiskReport::default()
             };
-            return mk(target_sha, MergeOutcome::Conflict { incoming, files, risk });
+            return mk(
+                target_sha,
+                MergeOutcome::Conflict { incoming, explicit_base, files, risk },
+            );
         }
         return mk(
             target_sha,
@@ -175,8 +217,32 @@ fn process_manual_repo(
     }
 
     if dry_run {
-        let risk = rom_verify::analyze_dry_run_merge(ws_root, &dir, &e.path, &merge_base, &target_sha);
-        return mk(target_sha, MergeOutcome::DryCleanMerge { incoming, risk });
+        let risk = rom_verify::analyze_dry_run_merge(
+            ws_root,
+            &dir,
+            &e.path,
+            &merge_base,
+            &upstream_base,
+            &target_sha,
+        );
+        return mk(
+            target_sha,
+            MergeOutcome::DryCleanMerge { incoming, explicit_base, risk },
+        );
+    }
+
+    if let Some(ref eb) = explicit_base {
+        return mk(
+            target_sha,
+            MergeOutcome::Unrelated {
+                local_cnt: git_nolazy(&dir, &["rev-list", "--count", "HEAD"])
+                    .1
+                    .trim()
+                    .parse::<usize>()
+                    .unwrap_or(0),
+                note: format!("squashed-base repo (0 conflicts w/ merge3): run `kawal -R src/{} merge3 {} <target>`", e.path, truncate_str(eb, 10)),
+            },
+        );
     }
 
     // Save safety backup ref before merging
@@ -324,35 +390,37 @@ pub fn cmd_sync_merge(
                 );
                 collect_risk(&path, &risk);
             }
-            MergeOutcome::DryCleanMerge { incoming, risk } => {
+            MergeOutcome::DryCleanMerge { incoming, explicit_base, risk } => {
                 ok_merge += 1;
                 let badges = risk.badge_summary();
+                let m3 = if explicit_base.is_some() { "3-way/merge3 " } else { "" };
                 println!(
-                    "  [DRY-OK]{ytag}{path:<42} +{incoming} commits (0 conflicts){}{}",
+                    "  [DRY-OK]{ytag}{path:<42} +{incoming} commits ({m3}0 conflicts){}{}",
                     if badges.is_empty() { "" } else { "  " },
                     badges
                 );
-                for h in risk.p0_integrity.iter().take(4) {
+                for h in risk.p0_integrity.iter().take(6) {
                     println!("           {h}");
                 }
                 collect_risk(&path, &risk);
             }
-            MergeOutcome::Conflict { incoming, files, risk } => {
+            MergeOutcome::Conflict { incoming, explicit_base, files, risk } => {
                 let badges = risk.badge_summary();
+                let m3 = if explicit_base.is_some() { "3-way/merge3 " } else { "" };
                 println!(
-                    "  [CONFL ]{ytag}{path:<42} +{incoming} commits ({} conflict(s)){}{}",
+                    "  [CONFL ]{ytag}{path:<42} +{incoming} commits ({m3}{} conflict(s)){}{}",
                     files.len(),
                     if badges.is_empty() { "" } else { "  " },
                     badges
                 );
-                for cf in files.iter().take(12) {
+                for cf in files.iter().take(25) {
                     println!("           {cf}");
                 }
-                if files.len() > 12 {
-                    println!("           ... and {} more conflict line(s)", files.len() - 12);
+                if files.len() > 25 {
+                    println!("           ... and {} more conflict line(s)", files.len() - 25);
                 }
                 collect_risk(&path, &risk);
-                conflicts.push((path, rev, files.len()));
+                conflicts.push((path, rev, files.len(), explicit_base));
             }
             MergeOutcome::Unrelated { local_cnt, note } => {
                 println!("  [UNREL ]{ytag}{path:<42} local={local_cnt} | {note}");
@@ -458,8 +526,15 @@ pub fn cmd_sync_merge(
 
     if !conflicts.is_empty() {
         println!("\nResolve conflicted repos individually with:");
-        for (p, r, _) in &conflicts {
-            println!("  kawal -R src/{p} merge {r} && kawal -R src/{p} explain -s");
+        for (p, r, _, eb) in &conflicts {
+            if let Some(base) = eb {
+                println!(
+                    "  kawal -R src/{p} merge3 {} {r} && kawal -R src/{p} explain -s",
+                    truncate_str(base, 12)
+                );
+            } else {
+                println!("  kawal -R src/{p} merge {r} && kawal -R src/{p} explain -s");
+            }
         }
     }
     if !unrelated.is_empty() {

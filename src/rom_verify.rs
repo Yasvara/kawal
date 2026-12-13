@@ -587,6 +587,7 @@ fn extract_method_sig(line: &str) -> Option<(String, String)> {
         || trimmed.starts_with("catch ")
         || trimmed.starts_with("new ")
         || trimmed.contains(" = ")
+        || trimmed.contains("=>")
     {
         return None;
     }
@@ -597,7 +598,7 @@ fn extract_method_sig(line: &str) -> Option<(String, String)> {
         return None;
     }
     let before = trimmed[..open].trim();
-    if before.is_empty() || before.contains('.') || before.contains("->") {
+    if before.is_empty() || before.contains('.') || before.contains("->") || before.contains('|') {
         return None;
     }
     // Must look like a declaration (either has visibility/fn/fun/type tokens before the name,
@@ -626,9 +627,26 @@ fn extract_method_sig(line: &str) -> Option<(String, String)> {
         || !is_ident_start(name.as_bytes()[0])
         || matches!(
             name,
-            "if" | "for" | "while" | "switch" | "catch" | "return" | "synchronized" | "sizeof"
+            "if" | "for"
+                | "while"
+                | "switch"
+                | "catch"
+                | "return"
+                | "synchronized"
+                | "sizeof"
+                | "Some"
+                | "None"
+                | "Ok"
+                | "Err"
+                | "Box"
+                | "Arc"
+                | "Vec"
         )
     {
+        return None;
+    }
+    // Reject Rust enum tuple variants / constructors (`Foo::Bar(...)`) unless explicitly `fn`
+    if before.contains("::") && !before.contains("fn ") && name.as_bytes()[0].is_ascii_uppercase() {
         return None;
     }
 
@@ -1383,7 +1401,6 @@ pub fn scan_gate7_qpr2_diff(
                 || trim.contains("gwp_asan")
                 || (trim.contains("scudo") && (trim.contains("quarantine") || trim.contains("ZeroContents") || trim.contains("zero_contents")))
                 || trim.contains("ZeroContents")
-                || trim.contains("M_DECAY_TIME")
             {
                 push_unique(
                     &mut rep.hardening_drop,
@@ -1598,12 +1615,17 @@ fn load_trimmed_service_hints(ws_root: &Path) -> HashSet<String> {
 }
 
 /// Fast, batched, strictly read-only pre-merge risk scan across Gates 1–7 for a single repo
-/// comparing `HEAD` against fetched upstream `theirs_sha` (with common ancestor `merge_base`).
+/// comparing `HEAD` (relative to `local_base`) against fetched upstream `theirs_sha`
+/// (relative to `upstream_base`). For normal shared-history repos `local_base == upstream_base ==
+/// merge_base`; for squashed-base Yasvara repos `local_base = old_rev` (CLO base) and
+/// `upstream_base = merge-base(old_rev, theirs_sha)` (AOSP common ancestor) so Gate 7 strictly
+/// scans pure incoming AOSP QPR2 additions without CLO noise!
 pub fn analyze_dry_run_merge(
     ws_root: &Path,
     repo_dir: &Path,
     repo_name: &str,
-    merge_base: &str,
+    local_base: &str,
+    upstream_base: &str,
     theirs_sha: &str,
 ) -> DryRunRiskReport {
     // Gate 6: repo state guard
@@ -1612,18 +1634,18 @@ pub fn analyze_dry_run_merge(
         ..Default::default()
     };
 
-    // Batched git call #1: locally modified files (`merge_base..HEAD`)
-    let local_out = git_nolazy(repo_dir, &["diff", "--name-only", merge_base, "HEAD", "--"]).1;
+    // Batched git call #1: locally modified files (`local_base..HEAD`)
+    let local_out = git_nolazy(repo_dir, &["diff", "--name-only", local_base, "HEAD", "--"]).1;
     let local_files: HashSet<String> = local_out
         .lines()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
 
-    // Batched git call #2: incoming upstream changed files + status (`merge_base..theirs_sha`)
+    // Batched git call #2: incoming upstream changed files + status (`upstream_base..theirs_sha`)
     let up_ns = git_nolazy(
         repo_dir,
-        &["diff", "--name-status", "--no-renames", merge_base, theirs_sha, "--"],
+        &["diff", "--name-status", "--no-renames", upstream_base, theirs_sha, "--"],
     )
     .1;
     let mut upstream_files: Vec<String> = Vec::new();
@@ -1739,7 +1761,7 @@ pub fn analyze_dry_run_merge(
         let target_vec: Vec<String> = diff_targets.into_iter().collect();
         // Chunk pathspecs to keep argv well below OS limits and let git 2.x batch blob fetches cleanly.
         for chunk in target_vec.chunks(200) {
-            let mut args = vec!["diff", "-U2", "--no-renames", merge_base, theirs_sha, "--"];
+            let mut args = vec!["diff", "-U2", "--no-renames", upstream_base, theirs_sha, "--"];
             args.extend(chunk.iter().map(|s| s.as_str()));
             let (rc_diff, out_diff, _) = run_cmd("git", &args, repo_dir, None);
             if rc_diff == 0 && !out_diff.is_empty() {
