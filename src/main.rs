@@ -16,6 +16,7 @@ mod merge_intel;
 mod port;
 mod preflight;
 mod rawdump;
+mod rom_verify;
 mod romops;
 mod runtime_audit;
 mod search;
@@ -174,17 +175,21 @@ MAJOR KERNEL PORTING (6.6 -> 6.12 / KP 5.0 -> 6.18):
 ROM / KERNEL / MODULE SYNC & LINEAGE DECOUPLING:
   sync      latest [--all|--qssi|--vendor|--kernel|--techpacks|--aosp|--lineage] [--fetch-xml]
                                        live upstream radar vs local workspace (CLO QSSI 17, Pakala vendor,
-                                       KP 4.0, Linux 6.6 LTS, 9 techpacks, AOSP 17, LineageOS 24.0)
+                                       KP 4.0/5.0, Linux 6.6/6.12 LTS, 9 techpacks, AOSP 17 QPR2, LineageOS 24.0)
   sync      fetch <tag> [--out <file>] [--with-techpacks]
-                                       download any CLO manifest XML (LA.QSSI/LA.VENDOR/KERNEL.PLATFORM/TP)
+                                       download AOSP (`android-*`) or CLO (`LA.QSSI/LA.VENDOR/KERNEL.PLATFORM/TP`) XML
   sync      status [--filter <pat>] [--dirty] [--ported] [--drift]
                                        16-core dashboard of all ~1000 ROM repos (PORTED/CLO/LINEAGE/DIRTY)
   sync      plan <new.xml> [--old <old.xml>] [--filter <pat>] [--commits]
-                                       pre-bump planner: MANUAL-MERGE vs AUTO-FF vs SHADOWED-LINEAGE
+                                       upstream-agnostic AOSP/CLO planner: MANUAL-MERGE, AUTO-FF, snippet audit
   sync      apply <new.xml> [--old <old.xml>] [--dry-run] [-j N] [--filter <pat>] [--include-prebuilts] [--update-manifest]
-                                       safe parallel CLO fast-forwarder (never touches ported/dirty repos)
+                                       safe parallel AOSP/CLO fast-forwarder (never touches ported/dirty repos)
   sync      merge <new.xml> [--old <old.xml>] [--dry-run] [-j N] [--filter <pat>] [--update-manifest]
-                                       promisor-safe in-memory merge-tree + GPG-signed CLO merger for MANUAL-MERGE repos
+                                       promisor-safe AOSP/CLO merge-tree + 7-gate risk scan + GPG-signed merger
+  rom-verify <pre_ref> [head] [--repo-name <name>]
+                                       7-gate ROM silent-regression & Play Integrity verifier (P0 Integrity/Stealth,
+                                       Yasvara wipe, signature drift, Soong/syntax hygiene, onyx ABI, promisor guard,
+                                       & Pure-Performance QPR2 Hardening/Junk/Latency Radar)
   prebuilts [--check-upstream] [--filter <pat>]
                                        toolchain & SDK inventory (Clang/Rust/Go/SDK/JDK/R8/module_sdk) + live AOSP/CLO radar
   hygiene   [--fix-tmppacks]           16-core workspace gate (SPEC tags, wip dumps, GPG sigs, detached dirty, tmp_pack cleanup)
@@ -626,6 +631,34 @@ fn main() {
                 2
             } else {
                 verify::cmd_struct_loss(&ctx, pos[0], pos.get(1).copied().unwrap_or("HEAD"), all)
+            }
+        }
+        "rom-verify" => {
+            let mut repo_name: Option<&str> = None;
+            let mut pos: Vec<&str> = Vec::new();
+            let mut k = 0;
+            while k < args.len() {
+                match args[k].as_str() {
+                    "--repo-name" | "--name" if k + 1 < args.len() => {
+                        repo_name = Some(args[k + 1].as_str());
+                        k += 2;
+                    }
+                    other => {
+                        pos.push(other);
+                        k += 1;
+                    }
+                }
+            }
+            if pos.is_empty() {
+                eprintln!("usage: kawal [-R <repo>] rom-verify <pre_ref> [head] [--repo-name <name>]");
+                2
+            } else {
+                rom_verify::cmd_rom_verify(
+                    &ctx,
+                    pos[0],
+                    pos.get(1).copied().unwrap_or("HEAD"),
+                    repo_name,
+                )
             }
         }
         "verify" => {
@@ -1351,6 +1384,7 @@ fn main() {
                         let mut dry = false;
                         let mut jobs = 3usize;
                         let mut upd_man = false;
+                        let mut yas_only = false;
                         let mut pos = Vec::new();
                         let mut k = 1;
                         while k < args.len() {
@@ -1375,6 +1409,10 @@ fn main() {
                                     upd_man = true;
                                     k += 1;
                                 }
+                                "--yasvara-only" | "--yasvara" => {
+                                    yas_only = true;
+                                    k += 1;
+                                }
                                 other => {
                                     pos.push(other);
                                     k += 1;
@@ -1382,7 +1420,7 @@ fn main() {
                             }
                         }
                         if pos.is_empty() {
-                            eprintln!("usage: kawal sync merge <new.xml> [--old <old.xml>] [--dry-run] [-j N] [--filter <pat>] [--update-manifest]");
+                            eprintln!("usage: kawal sync merge <new.xml> [--old <old.xml>] [--dry-run] [-j N] [--filter <pat>] [--yasvara-only] [--update-manifest]");
                             2
                         } else {
                             romops::cmd_sync_merge(
@@ -1393,6 +1431,7 @@ fn main() {
                                 dry,
                                 jobs,
                                 upd_man,
+                                yas_only,
                             )
                         }
                     }

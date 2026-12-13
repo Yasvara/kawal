@@ -264,8 +264,8 @@ pub(crate) fn parse_sections(raw: &str) -> HashMap<String, String> {
     let mut buf = String::new();
     for line in raw.lines() {
         let ln = line.trim_end_matches('\r');
-        if let Some(rest) = ln.strip_prefix("@@SEC:") {
-            if let Some(name) = rest.strip_suffix("@@") {
+        if let Some(rest) = ln.strip_prefix("@@SEC:")
+            && let Some(name) = rest.strip_suffix("@@") {
                 if let Some(prev) = cur.take() {
                     map.insert(prev, std::mem::take(&mut buf));
                 }
@@ -274,7 +274,6 @@ pub(crate) fn parse_sections(raw: &str) -> HashMap<String, String> {
                 }
                 continue;
             }
-        }
         if cur.is_some() {
             buf.push_str(ln);
             buf.push('\n');
@@ -300,13 +299,11 @@ pub(crate) fn parse_getprop(text: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     for ln in text.lines() {
         let t = ln.trim();
-        if let Some(rest) = t.strip_prefix('[') {
-            if let Some((k, v_raw)) = rest.split_once("]: [") {
-                if let Some(v) = v_raw.strip_suffix(']') {
+        if let Some(rest) = t.strip_prefix('[')
+            && let Some((k, v_raw)) = rest.split_once("]: [")
+                && let Some(v) = v_raw.strip_suffix(']') {
                     map.insert(k.to_string(), v.to_string());
                 }
-            }
-        }
     }
     map
 }
@@ -381,11 +378,10 @@ fn extract_quoted_field(line: &str, key: &str) -> String {
     let needle = format!("{key}=");
     let Some(idx) = line.find(&needle) else { return String::new() };
     let rest = &line[idx + needle.len()..];
-    if let Some(after_q) = rest.strip_prefix('"') {
-        if let Some(end) = after_q.find('"') {
+    if let Some(after_q) = rest.strip_prefix('"')
+        && let Some(end) = after_q.find('"') {
             return after_q[..end].to_string();
         }
-    }
     rest.split_whitespace().next().unwrap_or("").trim_end_matches('\'').to_string()
 }
 
@@ -540,8 +536,8 @@ fn parse_tombstones(head_sec: &str, boot_epoch: u64) -> Vec<TombstoneInfo> {
     let mut buf = String::new();
 
     for ln in head_sec.lines() {
-        if let Some(rest) = ln.strip_prefix("@@TOMB:") {
-            if let Some(inner) = rest.strip_suffix("@@") {
+        if let Some(rest) = ln.strip_prefix("@@TOMB:")
+            && let Some(inner) = rest.strip_suffix("@@") {
                 if !cur_path.is_empty() {
                     out.push(parse_tombstone_block(&cur_path, cur_mtime, boot_epoch, &buf));
                     buf.clear();
@@ -552,7 +548,6 @@ fn parse_tombstones(head_sec: &str, boot_epoch: u64) -> Vec<TombstoneInfo> {
                 }
                 continue;
             }
-        }
         buf.push_str(ln);
         buf.push('\n');
     }
@@ -648,15 +643,13 @@ pub(crate) fn split_sub_blocks(text: &str) -> HashMap<String, String> {
     let mut cur = String::from("_root");
     let mut buf = String::new();
     for ln in text.lines() {
-        if let Some(rest) = ln.strip_prefix("---") {
-            if let Some(name) = rest.strip_suffix("---") {
-                if !name.is_empty() && !name.contains(' ') {
+        if let Some(rest) = ln.strip_prefix("---")
+            && let Some(name) = rest.strip_suffix("---")
+                && !name.is_empty() && !name.contains(' ') {
                     map.insert(cur, std::mem::take(&mut buf));
                     cur = name.to_string();
                     continue;
                 }
-            }
-        }
         buf.push_str(ln);
         buf.push('\n');
     }
@@ -908,11 +901,10 @@ pub fn cmd_health(ctx: &Ctx, opts: &HealthOpts) -> i32 {
     if opts.wants("services") {
         let mut restarting = Vec::new();
         for (k, v) in &props {
-            if let Some(svc) = k.strip_prefix("init.svc.") {
-                if v == "restarting" {
+            if let Some(svc) = k.strip_prefix("init.svc.")
+                && v == "restarting" {
                     restarting.push(svc.to_string());
                 }
-            }
         }
 
         // Essential service checks: (label, required, candidate init.svc.* names)
@@ -1096,8 +1088,6 @@ pub fn cmd_health(ctx: &Ctx, opts: &HealthOpts) -> i32 {
 
         let st = if !real_tombs.is_empty() || !anr_this_boot.is_empty() || !java_fatals.is_empty() {
             GateStatus::Fail
-        } else if !benign_tombs.is_empty() {
-            GateStatus::Pass
         } else {
             GateStatus::Pass
         };
@@ -1330,15 +1320,14 @@ pub fn cmd_health(ctx: &Ctx, opts: &HealthOpts) -> i32 {
 
         let mut zones: Vec<(String, f64)> = Vec::new();
         for ln in pb.get("thermal").map(|s| s.as_str()).unwrap_or("").lines() {
-            if let Some((name, raw_t)) = ln.split_once('|') {
-                if let Ok(v) = raw_t.trim().parse::<i64>() {
+            if let Some((name, raw_t)) = ln.split_once('|')
+                && let Ok(v) = raw_t.trim().parse::<i64>() {
                     // Normalize mC vs C
                     let c = if v.abs() > 1000 { v as f64 / 1000.0 } else { v as f64 };
                     if c > 0.0 && c < 150.0 {
                         zones.push((name.trim().to_string(), c));
                     }
                 }
-            }
         }
         zones.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         let max_soc_c = zones.first().map(|z| z.1).unwrap_or(0.0);
@@ -1411,11 +1400,10 @@ pub fn cmd_health(ctx: &Ctx, opts: &HealthOpts) -> i32 {
         let sb = split_sub_blocks(secs.get("SYS").map(|s| s.as_str()).unwrap_or(""));
         let mut mem_kb: HashMap<String, u64> = HashMap::new();
         for ln in sb.get("meminfo").map(|s| s.as_str()).unwrap_or("").lines() {
-            if let Some((k, rest)) = ln.split_once(':') {
-                if let Some(val) = rest.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()) {
+            if let Some((k, rest)) = ln.split_once(':')
+                && let Some(val) = rest.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()) {
                     mem_kb.insert(k.trim().to_string(), val);
                 }
-            }
         }
         let mem_tot = *mem_kb.get("MemTotal").unwrap_or(&0);
         let mem_avail = *mem_kb.get("MemAvailable").unwrap_or(&0);

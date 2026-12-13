@@ -1,101 +1,53 @@
 //! High-level ROM operations for Yasvara:
-//!   - `ktool sync merge` : Promisor-safe (`GIT_NO_LAZY_FETCH=1` + `--filter=blob:none --negotiation-tip`),
-//!                          in-memory `merge-tree` dry-run + GPG-signed CLO merge orchestrator.
-//!   - `ktool prebuilts`  : Local toolchain/SDK/module_sdk inventory + live upstream radar against
-//!                          AOSP (android.googlesource.com Gitiles) & latest CLO manifest.
-//!   - `ktool hygiene`    : 16-core workspace gate (SPEC tags, wip/snapshot commits, GPG signatures,
-//!                          detached-HEAD dirty repos, and abandoned `tmp_pack_*` cleanup).
-//!   - `ktool push`       : Pre-push dashboard & safe batch pusher across Yasvara/device/kernel repos.
+//!   - `kawal sync merge` : Promisor-safe (`GIT_NO_LAZY_FETCH=1` + `--filter=blob:none --negotiation-tip`),
+//!     upstream-agnostic (AOSP & CLO) in-memory `merge-tree` dry-run + 7-gate risk
+//!     scanner + GPG-signed merge orchestrator.
+//!   - `kawal prebuilts`  : Local toolchain/SDK/module_sdk inventory + live upstream radar against
+//!     AOSP (android.googlesource.com Gitiles) & latest CLO manifest.
+//!   - `kawal hygiene`    : 16-core workspace gate (SPEC tags, wip/snapshot commits, GPG signatures,
+//!     detached-HEAD dirty repos, and abandoned `tmp_pack_*` cleanup).
+//!   - `kawal push`       : Pre-push dashboard & safe batch pusher across Yasvara/device/kernel repos.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::clo;
+use crate::rom_verify::{self, DryRunRiskReport};
 use crate::sync::{
-    self, build_sync_plan, load_pending_projects, load_yasvara_manifest, ls_remote_tags, nat_key,
-    run_with_retry, PlanEntry, PlanKind, AOSP_MANIFEST_REPO, CLO_BASE,
+    self, build_sync_plan, check_aosp_manifest_overwrite_guard, decode_base64, fetch_rev_safe,
+    git_quick_state, load_pending_projects, load_yasvara_manifest, ls_remote_tags, nat_key,
+    run_with_retry, PlanEntry, PlanKind, AOSP_MANIFEST_REPO,
 };
 use crate::util::*;
 
-// ====================================================== 1. `ktool sync merge`
+// ====================================================== 1. `kawal sync merge`
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum MergeOutcome {
     AlreadyMerged,
     FastForwarded(usize),
     CleanMerged { incoming: usize, new_head: String },
-    DryCleanFf(usize),
-    DryCleanMerge(usize),
-    Conflict { incoming: usize, files: Vec<String> },
+    DryCleanFf { incoming: usize, risk: DryRunRiskReport },
+    DryCleanMerge { incoming: usize, risk: DryRunRiskReport },
+    Conflict { incoming: usize, files: Vec<String>, risk: DryRunRiskReport },
     Unrelated { local_cnt: usize, note: String },
     Skipped(String),
     Failed(String),
 }
 
+struct ManualRepoResult {
+    path: String,
+    rev: String,
+    in_yasvara_xml: bool,
+    outcome: MergeOutcome,
+}
+
 fn infer_tag_from_xml(xml: &Path) -> String {
     xml.file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("CLO-update")
+        .unwrap_or("upstream-update")
         .to_string()
-}
-
-/// Fetch `new_rev` from CLO safely without triggering partial-clone promisor bombs:
-/// 1. Check existence locally with `GIT_NO_LAZY_FETCH=1 cat-file -e`.
-/// 2. If missing, fetch with `--no-tags --filter=blob:none --negotiation-tip=<old_rev>` (if `old_rev`
-///    exists locally), else `--depth=80`.
-fn fetch_clo_rev_safe(dir: &Path, url: &str, old_rev: &str, new_rev: &str) -> Result<(), String> {
-    let target_spec = format!("{new_rev}^{{commit}}");
-    if git_nolazy(dir, &["cat-file", "-e", &target_spec]).0 == 0 {
-        return Ok(());
-    }
-    let old_exists = !old_rev.is_empty()
-        && git_nolazy(dir, &["cat-file", "-e", &format!("{old_rev}^{{commit}}")]).0 == 0;
-    let tip_arg = format!("--negotiation-tip={old_rev}");
-
-    let (rc, _, err) = run_with_retry(4, || {
-        if old_exists {
-            run_cmd_env(
-                "git",
-                &["fetch", "-q", "--no-tags", "--filter=blob:none", &tip_arg, url, new_rev],
-                dir,
-                None,
-                &[("GIT_NO_LAZY_FETCH", "1")],
-            )
-        } else {
-            run_cmd_env(
-                "git",
-                &["fetch", "-q", "--no-tags", "--filter=blob:none", "--depth=80", url, new_rev],
-                dir,
-                None,
-                &[("GIT_NO_LAZY_FETCH", "1")],
-            )
-        }
-    });
-    if rc == 0 {
-        return Ok(());
-    }
-    // Fallback without --filter in case remote/repo rejects partial filter
-    let (rc2, _, err2) = run_with_retry(3, || {
-        run_cmd_env(
-            "git",
-            &["fetch", "-q", "--no-tags", "--depth=80", url, new_rev],
-            dir,
-            None,
-            &[("GIT_NO_LAZY_FETCH", "1")],
-        )
-    });
-    if rc2 == 0 {
-        Ok(())
-    } else {
-        Err(err2
-            .lines()
-            .last()
-            .or_else(|| err.lines().last())
-            .unwrap_or("fetch failed")
-            .trim()
-            .to_string())
-    }
 }
 
 fn parse_conflict_lines(merge_tree_out: &str) -> Vec<String> {
@@ -109,86 +61,107 @@ fn parse_conflict_lines(merge_tree_out: &str) -> Vec<String> {
 }
 
 fn process_manual_repo(
+    ws_root: &Path,
     src_root: &Path,
     e: &PlanEntry,
     tag: &str,
     dry_run: bool,
-) -> (String, String, MergeOutcome) {
+) -> ManualRepoResult {
+    let mk = |rev: String, outcome: MergeOutcome| ManualRepoResult {
+        path: e.path.clone(),
+        rev,
+        in_yasvara_xml: e.in_yasvara_xml,
+        outcome,
+    };
+
     let dir = src_root.join(&e.path);
     if !dir.join(".git").exists() {
-        return (e.path.clone(), e.new_rev.clone(), MergeOutcome::Skipped("missing .git".into()));
+        return mk(e.new_rev.clone(), MergeOutcome::Skipped("missing .git".into()));
     }
-    if !git_nolazy(&dir, &["status", "--porcelain"]).1.trim().is_empty() {
-        return (e.path.clone(), e.new_rev.clone(), MergeOutcome::Skipped("DIRTY working tree".into()));
+    let qs = git_quick_state(&dir);
+    if !qs.ok {
+        return mk(e.new_rev.clone(), MergeOutcome::Failed("git status failed".into()));
+    }
+    if qs.dirty_cnt > 0 {
+        return mk(
+            e.new_rev.clone(),
+            MergeOutcome::Skipped(format!("DIRTY working tree ({})", qs.dirty_cnt)),
+        );
     }
 
-    let url = format!("{CLO_BASE}/{}.git", e.name);
-    if let Err(err) = fetch_clo_rev_safe(&dir, &url, &e.old_rev, &e.new_rev) {
-        return (e.path.clone(), e.new_rev.clone(), MergeOutcome::Failed(format!("fetch: {err}")));
-    }
+    let url = e.fetch_url();
+    let target_sha = match fetch_rev_safe(&dir, &url, &e.old_rev, &e.new_rev) {
+        Ok(sha) => sha,
+        Err(err) => return mk(e.new_rev.clone(), MergeOutcome::Failed(format!("fetch: {err}"))),
+    };
 
-    if git_nolazy(&dir, &["merge-base", "--is-ancestor", &e.new_rev, "HEAD"]).0 == 0 {
-        return (e.path.clone(), e.new_rev.clone(), MergeOutcome::AlreadyMerged);
+    if git_nolazy(&dir, &["merge-base", "--is-ancestor", &target_sha, "HEAD"]).0 == 0 {
+        return mk(target_sha, MergeOutcome::AlreadyMerged);
     }
 
     // Fast-forwardable (0 local divergence)?
-    if git_nolazy(&dir, &["merge-base", "--is-ancestor", "HEAD", &e.new_rev]).0 == 0 {
-        let cnt = git_nolazy(&dir, &["rev-list", "--count", &format!("HEAD..{}", e.new_rev)])
+    if git_nolazy(&dir, &["merge-base", "--is-ancestor", "HEAD", &target_sha]).0 == 0 {
+        let cnt = git_nolazy(&dir, &["rev-list", "--count", &format!("HEAD..{target_sha}")])
             .1
             .trim()
             .parse::<usize>()
             .unwrap_or(0);
         if dry_run {
-            return (e.path.clone(), e.new_rev.clone(), MergeOutcome::DryCleanFf(cnt));
+            let risk = rom_verify::analyze_dry_run_merge(ws_root, &dir, &e.path, "HEAD", &target_sha);
+            return mk(target_sha, MergeOutcome::DryCleanFf { incoming: cnt, risk });
         }
-        let (rc, _, err) = run_cmd("git", &["merge", "--ff-only", &e.new_rev], &dir, None);
+        let (rc, _, err) = run_cmd("git", &["merge", "--ff-only", &target_sha], &dir, None);
         return if rc == 0 {
-            (e.path.clone(), e.new_rev.clone(), MergeOutcome::FastForwarded(cnt))
+            mk(target_sha, MergeOutcome::FastForwarded(cnt))
         } else {
-            (
-                e.path.clone(),
-                e.new_rev.clone(),
+            mk(
+                target_sha,
                 MergeOutcome::Failed(err.lines().last().unwrap_or("ff-only failed").trim().to_string()),
             )
         };
     }
 
     // Check common ancestor (unrelated histories / shallow Lineage fork)
-    if git_nolazy(&dir, &["merge-base", "HEAD", &e.new_rev]).0 != 0 {
+    let (rc_mb, mb_out, _) = git_nolazy(&dir, &["merge-base", "HEAD", &target_sha]);
+    let merge_base = mb_out.trim().to_string();
+    if rc_mb != 0 || merge_base.is_empty() {
         let local_cnt = git_nolazy(&dir, &["rev-list", "--count", "HEAD"])
             .1
             .trim()
             .parse::<usize>()
             .unwrap_or(0);
-        return (
-            e.path.clone(),
-            e.new_rev.clone(),
+        let up_lbl = if e.is_aosp() { "AOSP" } else { "CLO" };
+        return mk(
+            target_sha,
             MergeOutcome::Unrelated {
                 local_cnt,
-                note: "no common ancestor (shallow/Lineage base -> reset to CLO rev & cherry-pick local commits)".into(),
+                note: format!("no common ancestor (shallow/Lineage base -> reset to {up_lbl} rev & cherry-pick local commits)"),
             },
         );
     }
 
-    let incoming = git_nolazy(&dir, &["rev-list", "--count", &format!("HEAD..{}", e.new_rev)])
+    let incoming = git_nolazy(&dir, &["rev-list", "--count", &format!("HEAD..{target_sha}")])
         .1
         .trim()
         .parse::<usize>()
         .unwrap_or(0);
 
     // Pure in-memory 3-way merge check!
-    // Note: merge-tree may need blobs for changed paths in partial clones, so allow lazy blob fetch
-    // ONLY during merge-tree itself (never unbounded commit history).
+    // Allow lazy blob fetch ONLY during merge-tree itself (never unbounded commit history).
     let (rc_mt, mt_out, mt_err) =
-        run_cmd("git", &["merge-tree", "--write-tree", "HEAD", &e.new_rev], &dir, None);
+        run_cmd("git", &["merge-tree", "--write-tree", "HEAD", &target_sha], &dir, None);
     if rc_mt != 0 {
         let files = parse_conflict_lines(&mt_out);
         if !files.is_empty() {
-            return (e.path.clone(), e.new_rev.clone(), MergeOutcome::Conflict { incoming, files });
+            let risk = if dry_run {
+                rom_verify::analyze_dry_run_merge(ws_root, &dir, &e.path, &merge_base, &target_sha)
+            } else {
+                DryRunRiskReport::default()
+            };
+            return mk(target_sha, MergeOutcome::Conflict { incoming, files, risk });
         }
-        return (
-            e.path.clone(),
-            e.new_rev.clone(),
+        return mk(
+            target_sha,
             MergeOutcome::Failed(
                 mt_err
                     .lines()
@@ -202,36 +175,35 @@ fn process_manual_repo(
     }
 
     if dry_run {
-        return (e.path.clone(), e.new_rev.clone(), MergeOutcome::DryCleanMerge(incoming));
+        let risk = rom_verify::analyze_dry_run_merge(ws_root, &dir, &e.path, &merge_base, &target_sha);
+        return mk(target_sha, MergeOutcome::DryCleanMerge { incoming, risk });
     }
 
     // Save safety backup ref before merging
-    let cur_head = git_nolazy(&dir, &["rev-parse", "HEAD"]).1.trim().to_string();
-    let backup_ref = format!("refs/backups/pre-{}", tag.replace('/', "_"));
+    let cur_head = qs.head_oid;
+    let backup_ref = format!("refs/backups/pre-{}", sync::sanitize_ref_component(tag));
     let _ = git_nolazy(&dir, &["update-ref", &backup_ref, &cur_head]);
 
-    let branch = git_nolazy(&dir, &["branch", "--show-current"]).1.trim().to_string();
-    let target_br = if branch.is_empty() { "yasvara-17.0" } else { &branch };
+    let target_br = if qs.branch.is_empty() { "yasvara-17.0" } else { &qs.branch };
     let msg = format!("Merge tag '{tag}' into {target_br}");
     let (rc_m, _, err_m) = run_cmd(
         "git",
-        &["-c", "rerere.enabled=false", "merge", "-S", "--no-ff", "-m", &msg, &e.new_rev],
+        &["-c", "rerere.enabled=false", "merge", "-S", "--no-ff", "-m", &msg, &target_sha],
         &dir,
         None,
     );
     if rc_m != 0 {
-        // Never leave a repo half-merged when running batch merge
         let _ = run_cmd("git", &["merge", "--abort"], &dir, None);
-        return (
-            e.path.clone(),
-            e.new_rev.clone(),
+        return mk(
+            target_sha,
             MergeOutcome::Failed(err_m.lines().last().unwrap_or("merge failed").trim().to_string()),
         );
     }
     let new_head = git_nolazy(&dir, &["rev-parse", "--short", "HEAD"]).1.trim().to_string();
-    (e.path.clone(), e.new_rev.clone(), MergeOutcome::CleanMerged { incoming, new_head })
+    mk(target_sha, MergeOutcome::CleanMerged { incoming, new_head })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_sync_merge(
     ctx: &Ctx,
     new_xml: &Path,
@@ -240,84 +212,158 @@ pub fn cmd_sync_merge(
     dry_run: bool,
     jobs: usize,
     update_manifest: bool,
+    yasvara_only: bool,
 ) -> i32 {
     let old_default = ctx.ws_root.join("manifest/clo.xml");
     let old_xml = old_xml_opt.unwrap_or(&old_default);
     let tag = infer_tag_from_xml(new_xml);
 
-    let (entries, _added, _removed, _unchanged) =
-        match build_sync_plan(ctx, old_xml, new_xml, filter, false) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("!! {e}");
-                return 2;
-            }
-        };
+    let plan = match build_sync_plan(ctx, old_xml, new_xml, filter, false) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("!! {e}");
+            return 2;
+        }
+    };
 
-    let manual: Vec<PlanEntry> = entries
+    let manual: Vec<PlanEntry> = plan
+        .entries
         .into_iter()
-        .filter(|e| e.kind == PlanKind::ManualMerge)
+        .filter(|e| e.kind == PlanKind::ManualMerge && (!yasvara_only || e.in_yasvara_xml))
         .collect();
 
+    let kind_lbl = if plan.target_is_aosp { "AOSP" } else { "CLO" };
     println!("==========================================================================================");
     println!(
-        "ktool sync merge ({}): {} MANUAL-MERGE repo(s) -> {tag}",
+        "kawal sync merge ({} / {}): {} MANUAL-MERGE repo(s) -> {tag}",
         if dry_run { "DRY-RUN" } else { "APPLY" },
+        kind_lbl,
         manual.len()
     );
     println!("==========================================================================================");
 
     let src_root = ctx.ws_root.join("src");
-    // Fetch phase capped at <= 4 workers for CodeLinaro 429 hygiene; GPG signing runs sequentially
+    // Fetch phase capped at <= 4 workers for upstream 429 hygiene; GPG signing runs sequentially
     // when !dry_run so gpg-agent never races on pinentry/lock.
     let workers = if dry_run { jobs.clamp(1, 4) } else { 1 };
-    let results = par_map(&manual, workers, |e| process_manual_repo(&src_root, e, &tag, dry_run));
+    let results = par_map(&manual, workers, |e| {
+        process_manual_repo(&ctx.ws_root, &src_root, e, &tag, dry_run)
+    });
 
     let (mut ok_ff, mut ok_merge, mut already, mut conflicts, mut unrelated, mut failed) =
         (0usize, 0usize, 0usize, Vec::new(), Vec::new(), Vec::new());
 
-    for (path, rev, out) in results {
-        match out {
+    let mut p0_repos = 0usize;
+    let mut all_p0_int: Vec<(String, String)> = Vec::new();
+    let mut all_p1_yas: Vec<(String, String)> = Vec::new();
+    let mut all_p1_abi: Vec<(String, String)> = Vec::new();
+    let mut all_p1_sig: Vec<(String, String)> = Vec::new();
+    let mut all_p1_hyg: Vec<(String, String)> = Vec::new();
+    let mut all_g7_hard: Vec<(String, String)> = Vec::new();
+    let mut all_g7_junk: Vec<(String, String)> = Vec::new();
+    let mut all_g7_lat: Vec<(String, String)> = Vec::new();
+    let mut all_g7_int: Vec<(String, String)> = Vec::new();
+
+    let mut collect_risk = |repo: &str, r: &DryRunRiskReport| {
+        if r.has_p0() {
+            p0_repos += 1;
+        }
+        for x in &r.p0_integrity {
+            all_p0_int.push((repo.to_string(), x.clone()));
+        }
+        for x in &r.p1_yasvara {
+            all_p1_yas.push((repo.to_string(), x.clone()));
+        }
+        for x in &r.p1_onyx_abi {
+            all_p1_abi.push((repo.to_string(), x.clone()));
+        }
+        for x in &r.p1_sig_drift {
+            all_p1_sig.push((repo.to_string(), x.clone()));
+        }
+        for x in &r.p1_hygiene {
+            all_p1_hyg.push((repo.to_string(), x.clone()));
+        }
+        for x in &r.gate7.hardening_drop {
+            all_g7_hard.push((repo.to_string(), x.clone()));
+        }
+        for x in &r.gate7.junk_drop {
+            all_g7_junk.push((repo.to_string(), x.clone()));
+        }
+        for x in &r.gate7.latency_risk {
+            all_g7_lat.push((repo.to_string(), x.clone()));
+        }
+        for x in &r.gate7.integrity_watch {
+            all_g7_int.push((repo.to_string(), x.clone()));
+        }
+    };
+
+    for res in results {
+        let path = res.path;
+        let rev = res.rev;
+        let ytag = if res.in_yasvara_xml { "*" } else { " " };
+        match res.outcome {
             MergeOutcome::AlreadyMerged => {
                 already += 1;
-                println!("  [DONE  ] {path:<42} already contains {}", truncate_str(&rev, 10));
+                println!("  [DONE  ]{ytag}{path:<42} already contains {}", truncate_str(&rev, 10));
             }
             MergeOutcome::FastForwarded(n) => {
                 ok_ff += 1;
-                println!("  [FF    ] {path:<42} +{n} commits -> {}", truncate_str(&rev, 10));
+                println!("  [FF    ]{ytag}{path:<42} +{n} commits -> {}", truncate_str(&rev, 10));
             }
             MergeOutcome::CleanMerged { incoming, new_head } => {
                 ok_merge += 1;
-                println!("  [MERGED] {path:<42} +{incoming} commits -> {new_head} (GPG-signed)");
+                println!("  [MERGED]{ytag}{path:<42} +{incoming} commits -> {new_head} (GPG-signed)");
             }
-            MergeOutcome::DryCleanFf(n) => {
+            MergeOutcome::DryCleanFf { incoming, risk } => {
                 ok_ff += 1;
-                println!("  [DRY-FF] {path:<42} +{n} commits (clean fast-forward)");
-            }
-            MergeOutcome::DryCleanMerge(n) => {
-                ok_merge += 1;
-                println!("  [DRY-OK] {path:<42} +{n} commits (0 conflicts in merge-tree)");
-            }
-            MergeOutcome::Conflict { incoming, files } => {
+                let badges = risk.badge_summary();
                 println!(
-                    "  [CONFL ] {path:<42} +{incoming} commits ({} conflict line(s))",
-                    files.len()
+                    "  [DRY-FF]{ytag}{path:<42} +{incoming} commits (clean FF){}{}",
+                    if badges.is_empty() { "" } else { "  " },
+                    badges
                 );
-                for cf in files.iter().take(6) {
+                collect_risk(&path, &risk);
+            }
+            MergeOutcome::DryCleanMerge { incoming, risk } => {
+                ok_merge += 1;
+                let badges = risk.badge_summary();
+                println!(
+                    "  [DRY-OK]{ytag}{path:<42} +{incoming} commits (0 conflicts){}{}",
+                    if badges.is_empty() { "" } else { "  " },
+                    badges
+                );
+                for h in risk.p0_integrity.iter().take(4) {
+                    println!("           {h}");
+                }
+                collect_risk(&path, &risk);
+            }
+            MergeOutcome::Conflict { incoming, files, risk } => {
+                let badges = risk.badge_summary();
+                println!(
+                    "  [CONFL ]{ytag}{path:<42} +{incoming} commits ({} conflict(s)){}{}",
+                    files.len(),
+                    if badges.is_empty() { "" } else { "  " },
+                    badges
+                );
+                for cf in files.iter().take(12) {
                     println!("           {cf}");
                 }
+                if files.len() > 12 {
+                    println!("           ... and {} more conflict line(s)", files.len() - 12);
+                }
+                collect_risk(&path, &risk);
                 conflicts.push((path, rev, files.len()));
             }
             MergeOutcome::Unrelated { local_cnt, note } => {
-                println!("  [UNREL ] {path:<42} local={local_cnt} | {note}");
+                println!("  [UNREL ]{ytag}{path:<42} local={local_cnt} | {note}");
                 unrelated.push((path, rev));
             }
             MergeOutcome::Skipped(why) => {
-                println!("  [SKIP  ] {path:<42} {why}");
+                println!("  [SKIP  ]{ytag}{path:<42} {why}");
                 failed.push((path, why));
             }
             MergeOutcome::Failed(err) => {
-                println!("  [FAIL  ] {path:<42} {err}");
+                println!("  [FAIL  ]{ytag}{path:<42} {err}");
                 failed.push((path, err));
             }
         }
@@ -325,34 +371,116 @@ pub fn cmd_sync_merge(
 
     println!("------------------------------------------------------------------------------------------");
     println!(
-        "Summary: FF={ok_ff} | MERGED={ok_merge} | ALREADY={already} | CONFLICTS={} | UNRELATED={} | FAIL/SKIP={}",
+        "Summary (* = tracked in yasvara.xml): FF={ok_ff} | MERGED/DRY-OK={ok_merge} | ALREADY={already} | CONFLICTS={} | UNRELATED={} | FAIL/SKIP={}",
         conflicts.len(),
         unrelated.len(),
         failed.len()
     );
 
+    if dry_run {
+        println!("\n==========================================================================================");
+        println!("7-GATE PRE-MERGE RISK & QPR2 PURE-PERFORMANCE RADAR");
+        println!("==========================================================================================");
+        println!(
+            "  Gate 1 [P0-INTEGRITY-RISK]: {:<4} ({p0_repos} P0 repo(s)) | Gate 2 [P1-YASVARA-RISK]: {:<4} | Gate 3 [P1-SIG-DRIFT]: {}",
+            all_p0_int.len(),
+            all_p1_yas.len(),
+            all_p1_sig.len()
+        );
+        println!(
+            "  Gate 4 [P1-HYGIENE]       : {:<4} | Gate 5 [P1-ONYX-ABI]    : {}",
+            all_p1_hyg.len(),
+            all_p1_abi.len()
+        );
+        println!(
+            "  Gate 7 [QPR2-HARDENING]   : {:<4} | [QPR2-JUNK]: {:<4} | [QPR2-LATENCY]: {:<4} | [QPR2-INTEGRITY-WATCH]: {}",
+            all_g7_hard.len(),
+            all_g7_junk.len(),
+            all_g7_lat.len(),
+            all_g7_int.len()
+        );
+
+        if !all_p0_int.is_empty() {
+            println!("\n  [P0-INTEGRITY-RISK] ({}):", all_p0_int.len());
+            for (r, h) in &all_p0_int {
+                println!("    {r}: {h}");
+            }
+        }
+        if !all_p1_yas.is_empty() {
+            println!("\n  [P1-YASVARA-RISK] ({}):", all_p1_yas.len());
+            for (r, h) in all_p1_yas.iter().take(40) {
+                println!("    {r}: {h}");
+            }
+        }
+        if !all_p1_sig.is_empty() {
+            println!("\n  [P1-SIG-DRIFT] ({}):", all_p1_sig.len());
+            for (r, h) in all_p1_sig.iter().take(30) {
+                println!("    {r}: {h}");
+            }
+        }
+        if !all_p1_hyg.is_empty() {
+            println!("\n  [P1-HYGIENE] ({}):", all_p1_hyg.len());
+            for (r, h) in &all_p1_hyg {
+                println!("    {r}: {h}");
+            }
+        }
+        if !all_p1_abi.is_empty() {
+            println!("\n  [P1-ONYX-ABI-RISK] ({}):", all_p1_abi.len());
+            for (r, h) in all_p1_abi.iter().take(40) {
+                println!("    {r}: {h}");
+            }
+        }
+        if !all_g7_hard.is_empty() {
+            println!("\n  [QPR2-HARDENING-DROP] ({}):", all_g7_hard.len());
+            for (r, h) in all_g7_hard.iter().take(40) {
+                println!("    {r}: {h}");
+            }
+        }
+        if !all_g7_junk.is_empty() {
+            println!("\n  [QPR2-JUNK-DROP] ({}):", all_g7_junk.len());
+            for (r, h) in all_g7_junk.iter().take(40) {
+                println!("    {r}: {h}");
+            }
+        }
+        if !all_g7_lat.is_empty() {
+            println!("\n  [QPR2-LATENCY-RISK] ({}):", all_g7_lat.len());
+            for (r, h) in all_g7_lat.iter().take(30) {
+                println!("    {r}: {h}");
+            }
+        }
+        if !all_g7_int.is_empty() {
+            println!("\n  [QPR2-INTEGRITY-WATCH] ({}):", all_g7_int.len());
+            for (r, h) in all_g7_int.iter().take(40) {
+                println!("    {r}: {h}");
+            }
+        }
+    }
+
     if !conflicts.is_empty() {
         println!("\nResolve conflicted repos individually with:");
         for (p, r, _) in &conflicts {
-            println!("  ./lab/bin/ktool -R src/{p} merge {r} && ./lab/bin/ktool -R src/{p} explain -s");
+            println!("  kawal -R src/{p} merge {r} && kawal -R src/{p} explain -s");
         }
     }
     if !unrelated.is_empty() {
-        println!("\nUnrelated-history repos (re-base local commits onto CLO rev):");
+        println!("\nUnrelated-history repos (re-base local commits onto {kind_lbl} rev):");
         for (p, r) in &unrelated {
             println!("  git -C src/{p} log --oneline -n 5   # cherry-pick onto {r}");
         }
     }
 
-    if update_manifest && !dry_run {
-        if conflicts.is_empty() && unrelated.is_empty() && failed.is_empty() {
-            let dst = ctx.ws_root.join("manifest/clo.xml");
-            match fs::copy(new_xml, &dst) {
-                Ok(_) => println!("\n  [MANIFEST] updated {} -> {tag}", dst.display()),
-                Err(e) => eprintln!("\n  !! failed to update manifest/clo.xml: {e}"),
+    if update_manifest {
+        if check_aosp_manifest_overwrite_guard(plan.target_is_aosp, old_xml, new_xml) {
+            // Refused by AOSP guard
+        } else if !dry_run {
+            if conflicts.is_empty() && unrelated.is_empty() && failed.is_empty() {
+                match fs::copy(new_xml, old_xml) {
+                    Ok(_) => println!("\n  [MANIFEST] updated {} -> {tag}", old_xml.display()),
+                    Err(e) => eprintln!("\n  !! failed to update {}: {e}", old_xml.display()),
+                }
+            } else {
+                println!("\n  [MANIFEST] NOT updated yet (resolve conflicts/unrelated/failures first).");
             }
-        } else {
-            println!("\n  [MANIFEST] NOT updated yet (resolve conflicts/unrelated/failures first).");
         }
     }
 
@@ -374,11 +502,10 @@ fn list_dir_names(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.flatten() {
-            if let Some(s) = e.file_name().to_str() {
-                if !s.starts_with('.') {
+            if let Some(s) = e.file_name().to_str()
+                && !s.starts_with('.') {
                     out.push(s.to_string());
                 }
-            }
         }
     }
     out.sort_by_key(|s| nat_key(s));
@@ -409,13 +536,12 @@ fn gitiles_entries(repo: &str, git_ref: &str, subpath: &str) -> Result<Vec<Strin
     while let Some(pos) = rest.find("\"name\":") {
         rest = &rest[pos + 7..];
         let trimmed = rest.trim_start();
-        if let Some(after_q) = trimmed.strip_prefix('"') {
-            if let Some(end_q) = after_q.find('"') {
+        if let Some(after_q) = trimmed.strip_prefix('"')
+            && let Some(end_q) = after_q.find('"') {
                 names.push(after_q[..end_q].to_string());
                 rest = &after_q[end_q + 1..];
                 continue;
             }
-        }
         break;
     }
     names.sort_by_key(|s| nat_key(s));
@@ -439,21 +565,16 @@ fn gitiles_text_file(repo: &str, git_ref: &str, filepath: &str) -> Result<String
     if rc != 0 {
         return Err(err.lines().last().unwrap_or("curl failed").trim().to_string());
     }
-    let (rc2, dec, _) = run_cmd("base64", &["-d"], Path::new("/"), Some(b64.as_bytes()));
-    if rc2 == 0 {
-        Ok(dec.trim().to_string())
-    } else {
-        Err("base64 decode failed".into())
-    }
+    let dec = decode_base64(&b64);
+    Ok(dec.trim().to_string())
 }
 
 fn latest_aosp_17_tag(ws_root: &Path) -> Option<String> {
-    let tags = ls_remote_tags(
-        ws_root,
-        AOSP_MANIFEST_REPO,
-        &["android-17.0.0_r*", "android-security-17.0.0_r*"],
-    )
-    .ok()?;
+    if let Ok(rel) = ls_remote_tags(ws_root, AOSP_MANIFEST_REPO, &["android-17.*"])
+        && let Some(best) = rel.into_iter().max_by_key(|t| nat_key(t)) {
+            return Some(best);
+        }
+    let tags = ls_remote_tags(ws_root, AOSP_MANIFEST_REPO, &["android-security-17.*"]).ok()?;
     tags.into_iter().max_by_key(|t| nat_key(t))
 }
 
@@ -463,14 +584,13 @@ fn latest_local_clo_qssi_xml(ws_root: &Path) -> Option<PathBuf> {
     if let Ok(rd) = fs::read_dir(&dir) {
         for e in rd.flatten() {
             let p = e.path();
-            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                if name.starts_with("LA.QSSI.") && name.ends_with(".xml") {
+            if let Some(name) = p.file_name().and_then(|s| s.to_str())
+                && name.starts_with("LA.QSSI.") && name.ends_with(".xml") {
                     let k = nat_key(name);
                     if best.as_ref().map(|(bk, _)| &k > bk).unwrap_or(true) {
                         best = Some((k, p));
                     }
                 }
-            }
         }
     }
     best.map(|(_, p)| p)
@@ -575,7 +695,7 @@ pub fn cmd_prebuilts(ctx: &Ctx, check_upstream: bool, filter: Option<&str>) -> i
 
     // 3. Largest directories + reclaimable bloat
     let mut by_size = sized.clone();
-    by_size.sort_by(|a, b| b.1.cmp(&a.1));
+    by_size.sort_by_key(|b| std::cmp::Reverse(b.1));
     println!("\nTop disk consumers under src/prebuilts/:");
     for (d, mb) in by_size.iter().take(12) {
         let tag = match d.as_str() {
@@ -589,8 +709,8 @@ pub fn cmd_prebuilts(ctx: &Ctx, check_upstream: bool, filter: Option<&str>) -> i
     // 4. Compare module_sdk/* against CLO latest XML (if downloaded) & source-built detection
     let old_clo_xml = ctx.ws_root.join("manifest/clo.xml");
     let new_clo_xml = latest_local_clo_qssi_xml(&ctx.ws_root);
-    if let (Ok(old_txt), Some(new_p)) = (fs::read_to_string(&old_clo_xml), new_clo_xml.as_ref()) {
-        if let Ok(new_txt) = fs::read_to_string(new_p) {
+    if let (Ok(old_txt), Some(new_p)) = (fs::read_to_string(&old_clo_xml), new_clo_xml.as_ref())
+        && let Ok(new_txt) = fs::read_to_string(new_p) {
             let old_m = clo::parse_manifest_xml(&old_txt);
             let new_m = clo::parse_manifest_xml(&new_txt);
             let mut changed_pre: Vec<(String, String, String)> = Vec::new();
@@ -598,11 +718,10 @@ pub fn cmd_prebuilts(ctx: &Ctx, check_upstream: bool, filter: Option<&str>) -> i
                 if !p.starts_with("prebuilts/") {
                     continue;
                 }
-                if let Some(ref f) = flt {
-                    if !p.to_ascii_lowercase().contains(f) {
+                if let Some(ref f) = flt
+                    && !p.to_ascii_lowercase().contains(f) {
                         continue;
                     }
-                }
                 if old_m.projects.get(p).map(|op| op.revision.as_str()) != Some(np.revision.as_str()) {
                     let old_r = old_m.projects.get(p).map(|x| x.revision.clone()).unwrap_or_default();
                     changed_pre.push((p.clone(), old_r, np.revision.clone()));
@@ -640,7 +759,6 @@ pub fn cmd_prebuilts(ctx: &Ctx, check_upstream: bool, filter: Option<&str>) -> i
                 println!("\nCLO prebuilts: 0 prebuilts changed vs {}.", infer_tag_from_xml(new_p));
             }
         }
-    }
 
     // 5. Optional live AOSP upstream toolchain & SDK check!
     if check_upstream {
@@ -658,7 +776,7 @@ pub fn cmd_prebuilts(ctx: &Ctx, check_upstream: bool, filter: Option<&str>) -> i
             match *kind {
                 "clang" => match gitiles_entries("platform/prebuilts/clang/host/linux-x86", &git_ref, "") {
                     Ok(v) => {
-                        let up = v.into_iter().filter(|s| s.starts_with("clang-r")).last().unwrap_or_else(|| "?".into());
+                        let up = v.into_iter().rfind(|s| s.starts_with("clang-r")).unwrap_or_else(|| "?".into());
                         let st = if nat_key(&up) > nat_key(&local_clang_latest) { "UPDATE" } else { "UP2DAT" };
                         ("Clang", local_clang_latest.clone(), up, st.into())
                     }
@@ -667,9 +785,7 @@ pub fn cmd_prebuilts(ctx: &Ctx, check_upstream: bool, filter: Option<&str>) -> i
                 "rust" => match gitiles_entries("platform/prebuilts/rust-toolchain/linux-x86", &git_ref, "") {
                     Ok(v) => {
                         let up = v
-                            .into_iter()
-                            .filter(|s| s.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false))
-                            .last()
+                            .into_iter().rfind(|s| s.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false))
                             .unwrap_or_else(|| "?".into());
                         let st = if nat_key(&up) > nat_key(&local_rust_latest) { "UPDATE" } else { "UP2DAT" };
                         ("Rust toolchain", local_rust_latest.clone(), up, st.into())
@@ -755,13 +871,12 @@ fn walk_tmppacks(root: &Path, out: &mut Vec<(PathBuf, u64)>) {
     let Ok(rd) = fs::read_dir(root) else { return };
     for entry in rd.flatten() {
         let p = entry.path();
-        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-            if name.starts_with("tmp_pack_") || name.starts_with("tmp_idx_") {
+        if let Some(name) = p.file_name().and_then(|s| s.to_str())
+            && (name.starts_with("tmp_pack_") || name.starts_with("tmp_idx_")) {
                 let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
                 out.push((p, sz));
                 continue;
             }
-        }
         if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
             walk_tmppacks(&p, out);
         }
@@ -833,16 +948,12 @@ pub fn cmd_hygiene(ctx: &Ctx, fix_tmppacks: bool) -> i32 {
         if !dir.join(".git").exists() {
             return rc;
         }
-        let br = git_nolazy(&dir, &["branch", "--show-current"]).1.trim().to_string();
+        let qs = git_quick_state(&dir);
+        let br = qs.branch;
         if br.is_empty() && p != "external/chromium-webview" {
-            let dirty = git_nolazy(&dir, &["status", "--porcelain"])
-                .1
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .count();
-            rc.detached_dirty = dirty;
+            rc.detached_dirty = qs.dirty_cnt;
         }
-        if br == "yasvara-17.0" {
+        if br.starts_with("yasvara-17.") {
             // Check recent local commits authored by user / Yasvara for wip/snapshot or unsigned
             let log = git_nolazy(&dir, &["log", "-n", "30", "--format=%h|%G?|%an|%s"]).1;
             for line in log.lines() {
@@ -883,7 +994,8 @@ pub fn cmd_hygiene(ctx: &Ctx, fix_tmppacks: bool) -> i32 {
         fails += 1;
         println!("  [WARN] Gate 3 — {} repo(s) have unsigned Yasvara commits:", unsig_repos.len());
         for c in unsig_repos.iter().take(10) {
-            println!("         {}: {}", c.path, c.unsigned_commits[0]);
+            let first = c.unsigned_commits.first().map(|s| s.as_str()).unwrap_or("");
+            println!("         {}: {}", c.path, first);
         }
     }
 
@@ -1035,18 +1147,24 @@ pub fn cmd_push(ctx: &Ctx, apply: bool, filter: Option<&str>, show_all: bool) ->
     // Always include manifest repo itself
     targets.push(("manifest".to_string(), ctx.ws_root.join("manifest"), true));
 
-    // Scan ported/custom repos (yasvara-17.0, yasvara remote, pending)
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    for p in manifest.projects.values() {
+    // Scan ported/custom repos in parallel (previously serial over 1000+ repos!)
+    let manifest_projs: Vec<&sync::FullProject> = manifest.projects.values().collect();
+    let probed: Vec<Option<(String, PathBuf, bool)>> = par_map(&manifest_projs, ctx.threads, |p| {
         let dir = src_root.join(&p.path);
         if !dir.join(".git").exists() {
-            continue;
+            return None;
         }
-        let br = git_nolazy(&dir, &["branch", "--show-current"]).1.trim().to_string();
-        if br == "yasvara-17.0" || p.remote == "yasvara" || br.starts_with("lineage-") {
-            seen.insert(p.path.clone());
-            targets.push((p.path.clone(), dir, yas_paths.contains(&p.path)));
+        let qs = git_quick_state(&dir);
+        if qs.branch.starts_with("yasvara-17.") || p.remote == "yasvara" || qs.branch.starts_with("lineage-") {
+            Some((p.path.clone(), dir, yas_paths.contains(&p.path)))
+        } else {
+            None
         }
+    });
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for item in probed.into_iter().flatten() {
+        seen.insert(item.0.clone());
+        targets.push(item);
     }
     for p in pending.values() {
         if seen.insert(p.path.clone()) {

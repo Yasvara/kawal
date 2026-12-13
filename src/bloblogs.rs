@@ -423,12 +423,11 @@ fn analyze_call_window(
                     parse_reg_idx(ops[0]),
                     parse_reg_idx(ops[1]),
                     parse_hex_or_dec(ops[2]),
-                ) {
-                    if let Some(base) = reg_page[rn].or(reg_va[rn]) {
+                )
+                    && let Some(base) = reg_page[rn].or(reg_va[rn]) {
                         reg_va[rd] = Some(base.wrapping_add(off));
                         reg_page[rd] = None;
                     }
-                }
             }
             "mov" | "movz" if ops.len() >= 2 => {
                 if let Some(rd) = parse_reg_idx(ops[0]) {
@@ -445,8 +444,8 @@ fn analyze_call_window(
             }
             "orr" if ops.len() >= 3 => {
                 // `orr w0, wzr, #0x4` alias
-                if let (Some(rd), Some(rn)) = (parse_reg_idx(ops[0]), parse_reg_idx(ops[1])) {
-                    if rn == 31 {
+                if let (Some(rd), Some(rn)) = (parse_reg_idx(ops[0]), parse_reg_idx(ops[1]))
+                    && rn == 31 {
                         if let Some(imm) = parse_hex_or_dec(ops[2]) {
                             reg_imm[rd] = Some(imm);
                         } else if let Some(rs) = parse_reg_idx(ops[2]) {
@@ -454,7 +453,6 @@ fn analyze_call_window(
                             reg_va[rd] = reg_va[rs];
                         }
                     }
-                }
             }
             _ => {}
         }
@@ -508,9 +506,9 @@ fn extract_prop_strings(bytes: &[u8]) -> Vec<String> {
                 i += 1;
             }
             let len = i - start;
-            if len >= 10 && len <= 80 && (i >= bytes.len() || bytes[i] == 0) {
-                if let Ok(s) = std::str::from_utf8(&bytes[start..i]) {
-                    if (s.starts_with("vendor.")
+            if (10..=80).contains(&len) && (i >= bytes.len() || bytes[i] == 0)
+                && let Ok(s) = std::str::from_utf8(&bytes[start..i])
+                    && (s.starts_with("vendor.")
                         || s.starts_with("persist.")
                         || s.starts_with("ro.")
                         || s.starts_with("debug.")
@@ -529,8 +527,6 @@ fn extract_prop_strings(bytes: &[u8]) -> Vec<String> {
                             found.insert(s.to_string());
                         }
                     }
-                }
-            }
         } else {
             i += 1;
         }
@@ -709,8 +705,8 @@ fn inspect_elf_blob(ctx: &Ctx, path: &Path, rel: &str, opts: &BlobLogsOpts) -> i
         // target_va -> (callee, skip_va = bl_va + 4)
         let mut trampolines: BTreeMap<u64, (String, u64)> = BTreeMap::new();
         for (idx, insn) in insns.iter().enumerate() {
-            if insn.mnemonic == "bl" && insn.operands.contains('<') {
-                if let Some(callee) = is_log_callee(&insn.operands) {
+            if insn.mnemonic == "bl" && insn.operands.contains('<')
+                && let Some(callee) = is_log_callee(&insn.operands) {
                     let skip_va = insn.va + 4;
                     trampolines.insert(insn.va, (callee.clone(), skip_va));
                     // Up to 3 simple non-branching insns directly before `bl` (e.g., `tst`, `csel`, `mov`)
@@ -729,15 +725,14 @@ fn inspect_elf_blob(ctx: &Ctx, path: &Path, rel: &str, opts: &BlobLogsOpts) -> i
                         trampolines.insert(prev.va, (callee.clone(), skip_va));
                     }
                 }
-            }
         }
 
         // Pass 2: analyze every direct log call AND every `b <trampoline>` callsite
         for (idx, insn) in insns.iter().enumerate() {
             let win_start = idx.saturating_sub(28);
             let window = &insns[win_start..idx];
-            if (insn.mnemonic == "bl" || insn.mnemonic == "b") && insn.operands.contains('<') {
-                if let Some(callee) = is_log_callee(&insn.operands) {
+            if (insn.mnemonic == "bl" || insn.mnemonic == "b") && insn.operands.contains('<')
+                && let Some(callee) = is_log_callee(&insn.operands) {
                     let (prio_char, prio_raw, tag, fmt, gated) = analyze_call_window(window, &callee, elf);
                     *prio_hist.entry(prio_char).or_insert(0) += 1;
                     all_calls.push(LogCallsite {
@@ -755,10 +750,9 @@ fn inspect_elf_blob(ctx: &Ctx, path: &Path, rel: &str, opts: &BlobLogsOpts) -> i
                     });
                     continue;
                 }
-            }
-            if insn.mnemonic == "b" {
-                if let Some(target_va) = parse_hex_or_dec(&insn.operands) {
-                    if let Some((callee, skip_va)) = trampolines.get(&target_va) {
+            if insn.mnemonic == "b"
+                && let Some(target_va) = parse_hex_or_dec(&insn.operands)
+                    && let Some((callee, skip_va)) = trampolines.get(&target_va) {
                         let (prio_char, prio_raw, tag, fmt, gated) = analyze_call_window(window, callee, elf);
                         // Only record as a tail-merged log callsite if it actually set up a log priority or string!
                         if prio_raw.is_some() || fmt.is_some() {
@@ -778,8 +772,6 @@ fn inspect_elf_blob(ctx: &Ctx, path: &Path, rel: &str, opts: &BlobLogsOpts) -> i
                             });
                         }
                     }
-                }
-            }
         }
     };
 
@@ -800,11 +792,10 @@ fn inspect_elf_blob(ctx: &Ctx, path: &Path, rel: &str, opts: &BlobLogsOpts) -> i
     let matched: Vec<&LogCallsite> = all_calls
         .iter()
         .filter(|c| {
-            if let Some(ref lvls) = opts.levels {
-                if !lvls.contains(&c.prio_char) {
+            if let Some(ref lvls) = opts.levels
+                && !lvls.contains(&c.prio_char) {
                     return false;
                 }
-            }
             if let Some(ref pat) = flt_low {
                 let in_fmt = c.fmt.as_deref().unwrap_or("").to_ascii_lowercase().contains(pat);
                 let in_tag = c.tag.as_deref().unwrap_or("").to_ascii_lowercase().contains(pat);
@@ -882,7 +873,7 @@ fn inspect_elf_blob(ctx: &Ctx, path: &Path, rel: &str, opts: &BlobLogsOpts) -> i
     }
 
     if !matched.is_empty() {
-        println!("\n  {:<10} {:<10} {:<5} {:<5} {:<22} {:<18} {}", "VA", "FOFF", "PRIO", "GATE", "CALLEE", "TAG", "FORMAT / MESSAGE");
+        println!("\n  {:<10} {:<10} {:<5} {:<5} {:<22} {:<18} FORMAT / MESSAGE", "VA", "FOFF", "PRIO", "GATE", "CALLEE", "TAG");
         for c in matched.iter().take(opts.limit) {
             let foff_s = c.foff.map(|x| format!("0x{x:06x}")).unwrap_or_else(|| "?".into());
             let gate_s = if c.trampoline_skip_va.is_some() {
@@ -980,13 +971,11 @@ fn inspect_dex_apk(ctx: &Ctx, path: &Path, rel: &str, opts: &BlobLogsOpts) -> i3
                 .trim_end_matches('\'')
                 .to_string();
         } else if t.contains("const-string") {
-            if let Some(q1) = t.find('"') {
-                if let Some(q2) = t.rfind('"') {
-                    if q2 > q1 {
+            if let Some(q1) = t.find('"')
+                && let Some(q2) = t.rfind('"')
+                    && q2 > q1 {
                         recent_str = t[q1 + 1..q2].to_string();
                     }
-                }
-            }
         } else if t.contains("Landroid/util/Log;.") || t.contains("Landroid/util/Slog;.") {
             let lvl = if t.contains(";.v:") {
                 'V'
@@ -1001,11 +990,10 @@ fn inspect_dex_apk(ctx: &Ctx, path: &Path, rel: &str, opts: &BlobLogsOpts) -> i3
             } else {
                 continue;
             };
-            if let Some(ref lvls) = opts.levels {
-                if !lvls.contains(&lvl) {
+            if let Some(ref lvls) = opts.levels
+                && !lvls.contains(&lvl) {
                     continue;
                 }
-            }
             if let Some(ref pat) = flt_low {
                 let hay = format!("{cur_class}.{cur_method} {recent_str}").to_ascii_lowercase();
                 if !hay.contains(pat) {

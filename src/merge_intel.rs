@@ -285,8 +285,8 @@ pub fn extract_added_header_symbols(diff_text: &str) -> Vec<String> {
         // 1. #define NAME
         if let Some(after_hash) = trim.strip_prefix('#') {
             let d = after_hash.trim_start();
-            if let Some(after_def) = d.strip_prefix("define") {
-                if after_def.starts_with(|c: char| c.is_ascii_whitespace()) {
+            if let Some(after_def) = d.strip_prefix("define")
+                && after_def.starts_with(|c: char| c.is_ascii_whitespace()) {
                     let nm = after_def.trim_start();
                     let b = nm.as_bytes();
                     let mut i = 0;
@@ -298,7 +298,6 @@ pub fn extract_added_header_symbols(diff_text: &str) -> Vec<String> {
                         syms.insert(ident.to_string());
                     }
                 }
-            }
             continue;
         }
         // 2. static inline / extern function declaration at col 0
@@ -326,11 +325,10 @@ pub fn extract_added_header_symbols(diff_text: &str) -> Vec<String> {
         // 3. Struct member declaration (`\tbool no_wakeup_source;`)
         if (rest.starts_with('\t') || rest.starts_with("    ")) && !rest.contains('=') {
             let fake_minus = format!("-{rest}");
-            if let Some(field) = gate::parse_removed_header_decl(&fake_minus) {
-                if field.len() >= 5 && !GENERIC_MEMBERS.contains(&field.as_str()) {
+            if let Some(field) = gate::parse_removed_header_decl(&fake_minus)
+                && field.len() >= 5 && !GENERIC_MEMBERS.contains(&field.as_str()) {
                     syms.insert(field);
                 }
-            }
         }
     }
     syms.into_iter().collect()
@@ -940,13 +938,12 @@ pub fn run_semantic_clashes(ctx: &Ctx) -> (i32, String) {
     for &(hdr_rel, c_rel, func) in KMI_ARITY_CHECKS {
         let h_txt = fs::read_to_string(ctx.repo.join(hdr_rel)).unwrap_or_default();
         let c_txt = fs::read_to_string(ctx.repo.join(c_rel)).unwrap_or_default();
-        if let (Some(ha), Some(ca)) = (extract_fn_arity(&h_txt, func), extract_fn_arity(&c_txt, func)) {
-            if ha != ca {
+        if let (Some(ha), Some(ca)) = (extract_fn_arity(&h_txt, func), extract_fn_arity(&c_txt, func))
+            && ha != ca {
                 hits.push(format!(
                     "CRITICAL [KMI-ARITY-DRIFT]: `{func}()` has {ha} param(s) in {hdr_rel} vs {ca} param(s) in {c_rel}"
                 ));
             }
-        }
     }
 
     if hits.is_empty() {

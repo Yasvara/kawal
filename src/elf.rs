@@ -130,11 +130,10 @@ pub fn parse_ko_bytes(data: &[u8], path: PathBuf, partition: &str) -> Result<KoI
                 if part.is_empty() {
                     continue;
                 }
-                if let Ok(sym) = std::str::from_utf8(part) {
-                    if !sym.is_empty() && sym.bytes().all(is_ident_char) {
+                if let Ok(sym) = std::str::from_utf8(part)
+                    && !sym.is_empty() && sym.bytes().all(is_ident_char) {
                         info.exports.push(sym.to_string());
                     }
-                }
             }
         } else if sname == "__versions" {
             // Linux arm64 struct modversion_info { unsigned long crc (8B); char name[56]; } = 64B
@@ -269,11 +268,10 @@ pub fn load_techpack_ko_symbols(dir: &Path) -> HashSet<String> {
             let p = ent.path();
             if p.is_dir() {
                 walk(&p, syms);
-            } else if p.extension().is_some_and(|e| e == "ko") {
-                if let Ok(os) = parse_obj_symbols(&p) {
+            } else if p.extension().is_some_and(|e| e == "ko")
+                && let Ok(os) = parse_obj_symbols(&p) {
                     syms.extend(os.defined);
                 }
-            }
         }
     }
     if dir.is_dir() {
@@ -510,11 +508,10 @@ pub fn audit_staged_modules(ctx: &Ctx, uts: &str, kos: &[(String, PathBuf)]) -> 
                 if sym == "module_layout" {
                     continue;
                 }
-                if let Some(&expected) = crc_map.get(sym) {
-                    if expected != 0 && *crc != expected {
+                if let Some(&expected) = crc_map.get(sym)
+                    && expected != 0 && *crc != expected {
                         bad_crc.push(format!("{sym} (ko=0x{crc:08x} != symvers=0x{expected:08x})"));
                     }
-                }
             }
             if !bad_crc.is_empty() {
                 crc_mismatches.push(format!(
@@ -585,8 +582,8 @@ pub fn check_modules_load_lists(part_dir: &Path, part_name: &str, staged_basenam
     for ent in rd.flatten() {
         let p = ent.path();
         let name = ent.file_name().to_string_lossy().into_owned();
-        if name.starts_with("modules.load") && p.is_file() {
-            if let Ok(txt) = fs::read_to_string(&p) {
+        if name.starts_with("modules.load") && p.is_file()
+            && let Ok(txt) = fs::read_to_string(&p) {
                 for ln in txt.lines() {
                     let t = ln.trim();
                     if t.is_empty() || t.starts_with('#') {
@@ -602,7 +599,6 @@ pub fn check_modules_load_lists(part_dir: &Path, part_name: &str, staged_basenam
                     }
                 }
             }
-        }
     }
     errs
 }

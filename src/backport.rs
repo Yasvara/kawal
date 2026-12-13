@@ -73,11 +73,10 @@ pub fn expand_shas(shas: &[String]) -> Vec<String> {
             if let Ok(txt) = fs::read_to_string(p) {
                 for ln in txt.lines() {
                     let tok = ln.split('#').next().unwrap_or("").trim();
-                    if !tok.is_empty() {
-                        if let Some(first) = tok.split_whitespace().next() {
+                    if !tok.is_empty()
+                        && let Some(first) = tok.split_whitespace().next() {
                             out.push(first.to_string());
                         }
-                    }
                 }
             }
         } else {
@@ -94,8 +93,8 @@ pub fn parse_hunk_header(hdr: &str) -> (usize, usize, usize, usize, String) {
     let mut new_s = 0usize;
     let mut new_c = 1usize;
     let mut func = String::new();
-    if let Some(rest) = hdr.strip_prefix("@@ ") {
-        if let Some(end_at) = rest.find(" @@") {
+    if let Some(rest) = hdr.strip_prefix("@@ ")
+        && let Some(end_at) = rest.find(" @@") {
             let range_part = &rest[..end_at];
             func = rest[end_at + 3..].trim().to_string();
             for tok in range_part.split_whitespace() {
@@ -110,7 +109,6 @@ pub fn parse_hunk_header(hdr: &str) -> (usize, usize, usize, usize, String) {
                 }
             }
         }
-    }
     (old_s, old_c, new_s, new_c, func)
 }
 
@@ -260,9 +258,7 @@ pub fn extract_func_name(func_ctx: &str) -> Option<String> {
     }
     let clean = trimmed.split('(').next()?.trim();
     let tok = clean
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .filter(|s| !s.is_empty())
-        .next_back()?;
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).rfind(|s| !s.is_empty())?;
     if tok.len() >= 3
         && !C_KEYWORDS.contains(&tok)
         && !tok.chars().all(|c| c.is_ascii_digit())
@@ -292,11 +288,10 @@ pub fn semantic_already_ratio(ctx: &Ctx, file_patches: &[FilePatch]) -> (usize, 
             // Still count meaningful lines so missing files don't falsely look 100% present
             for h in &fp.hunks {
                 for l in &h.lines {
-                    if let Some(body) = l.strip_prefix('+') {
-                        if is_meaningful_code_line(body) {
+                    if let Some(body) = l.strip_prefix('+')
+                        && is_meaningful_code_line(body) {
                             total += 1;
                         }
-                    }
                 }
             }
             continue;
@@ -365,11 +360,10 @@ fn hunk_already_in_local(h: &PatchHunk, local_norm_set: &HashSet<String>) -> boo
             if is_meaningful_code_line(b) {
                 adds.push(norm_ws(b));
             }
-        } else if let Some(b) = l.strip_prefix('-') {
-            if is_meaningful_code_line(b) {
+        } else if let Some(b) = l.strip_prefix('-')
+            && is_meaningful_code_line(b) {
                 dels.push(norm_ws(b));
             }
-        }
     }
     if adds.is_empty() {
         return false;
@@ -475,14 +469,14 @@ fn find_hunk_anchor(
             if nw.len() < 10 {
                 continue;
             }
-            if anchors.iter().any(|a| *a == nw) {
+            if anchors.contains(&nw) {
                 // Score surrounding 15-line window
                 let lo = idx.saturating_sub(6);
                 let hi = (idx + 14).min(win_end);
                 let mut sc = 0usize;
-                for j in lo..hi {
-                    let jw = norm_ws(local_lines[j]);
-                    if anchors.iter().any(|a| *a == jw) {
+                for line in local_lines.iter().take(hi).skip(lo) {
+                    let jw = norm_ws(line);
+                    if anchors.contains(&jw) {
                         sc += 1;
                     }
                 }
@@ -607,15 +601,14 @@ pub fn cmd_backport_check(
                     let local_txt = fs::read_to_string(ctx.repo.join(fp.display_path())).unwrap_or_default();
                     let llines: Vec<&str> = local_txt.lines().collect();
                     for h in &fp.hunks {
-                        if let Some(fnm) = extract_func_name(&h.func_ctx) {
-                            if find_func_in_lines(&llines, &fnm).is_none() {
+                        if let Some(fnm) = extract_func_name(&h.func_ctx)
+                            && find_func_in_lines(&llines, &fnm).is_none() {
                                 if let Some((mf, ml)) = find_moved_func(ctx, fp.display_path(), &fnm) {
                                     moved_hits.push(format!("{fnm}->{mf}:{ml}"));
                                 } else {
                                     missing_fns.push(fnm);
                                 }
                             }
-                        }
                     }
                 }
                 if !moved_hits.is_empty() {
@@ -690,11 +683,10 @@ pub fn cmd_backport_check(
             if is_clo_soc_path(f) {
                 has_clo = true;
             }
-            if let Ok(txt) = fs::read_to_string(ctx.repo.join(f)) {
-                if ACK_PROTECTED_MARKERS.iter().any(|m| txt.contains(m)) {
+            if let Ok(txt) = fs::read_to_string(ctx.repo.join(f))
+                && ACK_PROTECTED_MARKERS.iter().any(|m| txt.contains(m)) {
                     has_ack = true;
                 }
-            }
         }
         let risk = if has_clo {
             "[CLO]"
@@ -1273,8 +1265,8 @@ pub fn cmd_backport_ctx(
                 let mut func_line = extract_func_name(&h.func_ctx)
                     .and_then(|fnm| find_func_in_lines(&orig_lines, &fnm));
 
-                if func_line.is_none() {
-                    if let Some(fnm) = extract_func_name(&h.func_ctx) {
+                if func_line.is_none()
+                    && let Some(fnm) = extract_func_name(&h.func_ctx) {
                         if let Some((moved_p, moved_l)) = find_moved_func(ctx, orig_path, &fnm) {
                             println!("  [MOVED-FN]  `{fnm}()` moved -> {moved_p}:{moved_l}");
                             target_path = moved_p.clone();
@@ -1284,7 +1276,6 @@ pub fn cmd_backport_ctx(
                             println!("  [MISSING-FN] `{fnm}()` not found in {orig_path} or subsystem — may be post-6.12!");
                         }
                     }
-                }
 
                 let tlines: Vec<&str> = match target_txt_owned.as_deref() {
                     Some(t) => t.lines().collect(),
@@ -1620,11 +1611,10 @@ pub fn cmd_backport_series(ctx: &Ctx, upstream_repo: &str, shas: &[String]) -> i
             if is_clo_soc_path(f) {
                 has_clo = true;
             }
-            if let Ok(txt) = fs::read_to_string(ctx.repo.join(f)) {
-                if ACK_PROTECTED_MARKERS.iter().any(|m| txt.contains(m)) {
+            if let Ok(txt) = fs::read_to_string(ctx.repo.join(f))
+                && ACK_PROTECTED_MARKERS.iter().any(|m| txt.contains(m)) {
                     has_ack = true;
                 }
-            }
         }
         let risk = if has_clo {
             "[CLO]"
@@ -1738,7 +1728,9 @@ pub fn cmd_backport_series(ctx: &Ctx, upstream_repo: &str, shas: &[String]) -> i
     let mut n_adapt = 0usize;
     let mut clean_shas = Vec::new();
     let mut adapt_shas = Vec::new();
-    let mut all_prereqs: BTreeMap<(String, u32, String), (&'static str, Option<u32>, String, Vec<String>)> = BTreeMap::new();
+    type PrereqKey = (String, u32, String);
+    type PrereqVal = (&'static str, Option<u32>, String, Vec<String>);
+    let mut all_prereqs: BTreeMap<PrereqKey, PrereqVal> = BTreeMap::new();
 
     for (i, r) in rows.iter().enumerate() {
         match r.status.as_str() {

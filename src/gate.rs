@@ -132,11 +132,10 @@ fn decrement_tag(tag: &str) -> String {
     while i > 0 && b[i - 1].is_ascii_digit() {
         i -= 1;
     }
-    if i < b.len() {
-        if let Ok(n) = tag[i..].parse::<u64>() {
+    if i < b.len()
+        && let Ok(n) = tag[i..].parse::<u64>() {
             return format!("{}{}", &tag[..i], n.saturating_sub(1));
         }
-    }
     tag.to_string()
 }
 
@@ -410,11 +409,10 @@ pub fn cmd_landmines(ctx: &Ctx, base: &str, tag: &str) -> i32 {
     for l in git(ctx, &["diff", base, tag]).lines() {
         if let Some(p) = l.strip_prefix("+++ b/") {
             cur_dir = Some(Path::new(p).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
-        } else if l.starts_with('+') && !l.starts_with("+++") {
-            if let Some(ref d) = cur_dir {
+        } else if l.starts_with('+') && !l.starts_with("+++")
+            && let Some(ref d) = cur_dir {
                 added.entry(d.clone()).or_default().push(l.to_string());
             }
-        }
     }
 
     let mut bad = Vec::new();
@@ -745,14 +743,13 @@ fn classify_partial(ctx: &Ctx, path: &str, diff: &str) -> &'static str {
                     adds.push(t);
                 }
             }
-        } else if let Some(r) = ln.strip_prefix('-') {
-            if !ln.starts_with("---") && ln.trim().len() >= 16 {
+        } else if let Some(r) = ln.strip_prefix('-')
+            && !ln.starts_with("---") && ln.trim().len() >= 16 {
                 let t = r.trim();
                 if !t.starts_with('*') && !t.starts_with("//") && !t.starts_with("/*") {
                     dels.push(t);
                 }
             }
-        }
     }
     if !adds.is_empty() && !dels.is_empty() {
         let add_hit = adds.iter().any(|a| text.contains(a));
@@ -807,8 +804,8 @@ pub(crate) fn run_partial_detailed(ctx: &Ctx, base: &str, tag: &str, built_only:
                  buf: &mut String,
                  items: &mut Vec<WorkItem>,
                  skipped_ident: &mut usize| {
-        if let Some(p) = path_opt.take() {
-            if is_c_source(&p)
+        if let Some(p) = path_opt.take()
+            && is_c_source(&p)
                 && ctx.repo.join(&p).exists()
                 && (!built_only || is_built_file(ctx, &p))
             {
@@ -823,7 +820,6 @@ pub(crate) fn run_partial_detailed(ctx: &Ctx, base: &str, tag: &str, built_only:
                     });
                 }
             }
-        }
         buf.clear();
     };
 
@@ -883,22 +879,19 @@ pub(crate) fn run_partial_detailed(ctx: &Ctx, base: &str, tag: &str, built_only:
                 if let Some(r) = ln.strip_prefix('+') {
                     if !ln.starts_with("+++") {
                         let t = r.trim();
-                        if t.len() >= 10 && !t.starts_with('*') && !t.starts_with("//") && !t.starts_with("/*") {
-                            if up_txt.contains(t) {
+                        if t.len() >= 10 && !t.starts_with('*') && !t.starts_with("//") && !t.starts_with("/*")
+                            && up_txt.contains(t) {
                                 surviving_adds.push(t);
                             }
-                        }
                     }
-                } else if let Some(r) = ln.strip_prefix('-') {
-                    if !ln.starts_with("---") {
+                } else if let Some(r) = ln.strip_prefix('-')
+                    && !ln.starts_with("---") {
                         let t = r.trim();
-                        if t.len() >= 10 && !t.starts_with('*') && !t.starts_with("//") && !t.starts_with("/*") {
-                            if !up_txt.contains(t) {
+                        if t.len() >= 10 && !t.starts_with('*') && !t.starts_with("//") && !t.starts_with("/*")
+                            && !up_txt.contains(t) {
                                 surviving_dels.push(t);
                             }
-                        }
                     }
-                }
             }
             if (!surviving_adds.is_empty() || !surviving_dels.is_empty())
                 && surviving_adds.iter().all(|a| head_txt.contains(a))
@@ -917,7 +910,7 @@ pub(crate) fn run_partial_detailed(ctx: &Ctx, base: &str, tag: &str, built_only:
     let mut applied = skipped_ident;
     let mut absent_list = Vec::new();
     let mut flagged = Vec::new();
-    for (it, st) in items.iter().zip(states.into_iter()) {
+    for (it, st) in items.iter().zip(states) {
         match st {
             State::Applied => applied += 1,
             State::Absent => absent_list.push((&it.sha, &it.path, &it.subj)),
@@ -975,11 +968,10 @@ fn parse_config(path: &Path) -> BTreeMap<String, String> {
             if let Some((k, v)) = rest.split_once('=') {
                 cfg.insert(format!("CONFIG_{k}"), v.to_string());
             }
-        } else if let Some(rest) = ln.strip_prefix("# CONFIG_") {
-            if let Some(k) = rest.strip_suffix(" is not set") {
+        } else if let Some(rest) = ln.strip_prefix("# CONFIG_")
+            && let Some(k) = rest.strip_suffix(" is not set") {
                 cfg.insert(format!("CONFIG_{k}"), "n".to_string());
             }
-        }
     }
     cfg
 }
@@ -1005,15 +997,14 @@ pub fn cmd_config(baseline: &Path, current: &Path) -> i32 {
     let mut removed = Vec::new();
     for (name, val) in &cur {
         match base.get(name) {
-            None => {
-                if is_on(val) {
+            None
+                if is_on(val) => {
                     if is_hardening(name) {
                         bad.push((name.as_str(), "(new)", val.as_str()));
                     } else {
                         changed.push((name.as_str(), "(new)", val.as_str()));
                     }
                 }
-            }
             Some(old) if old != val => {
                 if is_hardening(name) && is_on(val) && !is_on(old) {
                     bad.push((name.as_str(), old.as_str(), val.as_str()));

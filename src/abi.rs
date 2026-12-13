@@ -98,11 +98,10 @@ pub fn audit_uapi_diff(diff: &str) -> Vec<String> {
             if !ln.starts_with("---") {
                 hunk_dels.push(r.to_string());
             }
-        } else if let Some(r) = ln.strip_prefix('+') {
-            if !ln.starts_with("+++") {
+        } else if let Some(r) = ln.strip_prefix('+')
+            && !ln.starts_with("+++") {
                 hunk_adds.push(r.to_string());
             }
-        }
     }
     flush_hunk(&cur_file, &cur_hunk, &mut hunk_dels, &mut hunk_adds, &mut findings);
     findings
@@ -182,14 +181,13 @@ pub fn run_abi_audit(ctx: &Ctx, base: &str, head: &str) -> (i32, String) {
                     changed_structs.entry(cur_struct.clone()).or_default().insert(f.clone());
                 }
             }
-        } else if let Some(r) = ln.strip_prefix('+') {
-            if !ln.starts_with("+++") && !cur_struct.is_empty() && r.starts_with('\t') {
+        } else if let Some(r) = ln.strip_prefix('+')
+            && !ln.starts_with("+++") && !cur_struct.is_empty() && r.starts_with('\t') {
                 let fake = format!("-{r}");
                 if gate::parse_removed_header_decl(&fake).is_some() {
                     changed_structs.entry(cur_struct.clone()).or_default().insert(f.clone());
                 }
             }
-        }
     }
 
     // Cross-check which layout-changed kernel structs are referenced by sm8735-modules
@@ -321,8 +319,8 @@ pub fn split_c_functions<'a>(lines: &'a [&'a str]) -> Vec<CFunc<'a>> {
         {
             // Look for opening '{' within next 5 lines
             let mut brace_line = None;
-            for j in i..=(i + 5).min(n - 1) {
-                let c = strip_c_comments(lines[j]);
+            for (j, line) in lines.iter().enumerate().take((i + 5).min(n - 1) + 1).skip(i) {
+                let c = strip_c_comments(line);
                 if c.contains(';') && !c.contains('{') {
                     break;
                 }
@@ -331,9 +329,10 @@ pub fn split_c_functions<'a>(lines: &'a [&'a str]) -> Vec<CFunc<'a>> {
                     break;
                 }
             }
-            if let Some(bl) = brace_line {
+            if let Some(bl) = brace_line
+                && let Some(par) = ln.find('(')
+            {
                 // Extract function name
-                let par = ln.find('(').unwrap();
                 let before = ln[..par].trim_end();
                 let b = before.as_bytes();
                 let mut k = b.len();
@@ -346,8 +345,7 @@ pub fn split_c_functions<'a>(lines: &'a [&'a str]) -> Vec<CFunc<'a>> {
                     let mut depth = 0i32;
                     let mut end = bl;
                     let mut in_blk = false;
-                    for j in bl..n {
-                        let raw = lines[j];
+                    for (j, raw) in lines.iter().enumerate().skip(bl) {
                         let t = raw.trim();
                         if in_blk {
                             if t.contains("*/") { in_blk = false; }
@@ -455,11 +453,10 @@ pub fn scan_func_uaf(path: &str, func: &CFunc<'_>, added_lines: &HashSet<usize>)
         }
 
         // Detect `kfree(var);` or `kref_put(&var->..., ...)`
-        if let Some(arg) = extract_freed_var(trim) {
-            if arg.len() >= 2 && arg != "NULL" {
+        if let Some(arg) = extract_freed_var(trim)
+            && arg.len() >= 2 && arg != "NULL" {
                 freed = Some((arg, lno, indent));
             }
-        }
     }
     hits
 }
@@ -564,7 +561,7 @@ pub fn run_sem_audit(
         .filter(|f| {
             f.ends_with(".c")
                 && is_built_file(ctx, f)
-                && diff_vs_up.as_ref().map_or(true, |set| set.contains(*f))
+                && diff_vs_up.as_ref().is_none_or(|set| set.contains(*f))
         })
         .cloned()
         .collect();

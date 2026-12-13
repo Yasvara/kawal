@@ -670,8 +670,8 @@ fn load_dt_irq_map(dt_root: &Path) -> HashMap<u32, (String, String)> {
             } else if ln == "};" {
                 cur_label.clear();
                 cur_addr.clear();
-            } else if !cur_addr.is_empty() && ln.contains("GIC_SPI") {
-                if let Some(pos) = ln.find("GIC_SPI") {
+            } else if !cur_addr.is_empty() && ln.contains("GIC_SPI")
+                && let Some(pos) = ln.find("GIC_SPI") {
                     let rest = ln[pos + 7..].trim_start();
                     let num_s: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
                     if let Ok(spi) = num_s.parse::<u32>() {
@@ -685,7 +685,6 @@ fn load_dt_irq_map(dt_root: &Path) -> HashMap<u32, (String, String)> {
                         }
                     }
                 }
-            }
         }
     }
     map
@@ -764,19 +763,17 @@ fn parse_fd_detail(text: &str) -> HashMap<u32, Vec<(usize, String)>> {
     let mut cur_pid: Option<u32> = None;
     for ln in text.lines() {
         let t = ln.trim();
-        if let Some(rest) = t.strip_prefix("@@FD:") {
-            if let Some(p_s) = rest.strip_suffix("@@") {
+        if let Some(rest) = t.strip_prefix("@@FD:")
+            && let Some(p_s) = rest.strip_suffix("@@") {
                 cur_pid = p_s.parse::<u32>().ok();
                 continue;
             }
-        }
         if let Some(pid) = cur_pid {
             let mut it = t.splitn(2, char::is_whitespace);
-            if let (Some(c_s), Some(target)) = (it.next(), it.next()) {
-                if let Ok(cnt) = c_s.trim().parse::<usize>() {
+            if let (Some(c_s), Some(target)) = (it.next(), it.next())
+                && let Ok(cnt) = c_s.trim().parse::<usize>() {
                     out.entry(pid).or_default().push((cnt, target.trim().to_string()));
                 }
-            }
         }
     }
     out
@@ -822,27 +819,25 @@ fn parse_dmabuf_dump(text: &str) -> (Vec<DmaBufProc>, u64) {
         }
         if !in_proc {
             // Header line: "droid.launcher3:3815" or "vendor.xiaomi.s:2247"
-            if let Some((nm, p_s)) = ln.rsplit_once(':') {
-                if let Ok(pid) = p_s.trim().parse::<u32>() {
+            if let Some((nm, p_s)) = ln.rsplit_once(':')
+                && let Ok(pid) = p_s.trim().parse::<u32>() {
                     cur_name = nm.trim().to_string();
                     cur_pid = pid;
                     buf_count = 0;
                     max_buf_kb = 0;
                     in_proc = true;
                 }
-            }
             continue;
         }
         // Buffer row: "qcom,system  10396 kB  10396 kB  1  218  qcom,system"
         let toks: Vec<&str> = ln.split_whitespace().collect();
-        if toks.len() >= 6 && toks[2] == "kB" {
-            if let Ok(sz) = toks[1].parse::<u64>() {
+        if toks.len() >= 6 && toks[2] == "kB"
+            && let Ok(sz) = toks[1].parse::<u64>() {
                 buf_count += 1;
                 if sz > max_buf_kb {
                     max_buf_kb = sz;
                 }
             }
-        }
     }
 
     procs.sort_by(|a, b| b.total_pss_kb.cmp(&a.total_pss_kb).then_with(|| b.buf_count.cmp(&a.buf_count)));
@@ -1058,14 +1053,12 @@ fn parse_alarm_stats(text: &str) -> Vec<AlarmPkgStat> {
             // "+134ms 20 wakes 20 alarms, last -1m59s669ms:"
             let toks: Vec<&str> = t.split_whitespace().collect();
             pending_wakes = toks.get(1).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-        } else if indent >= 6 {
-            if let Some(c) = cur.as_mut() {
-                if pending_wakes > c.top_tag_wakes || c.top_tag.is_empty() {
+        } else if indent >= 6
+            && let Some(c) = cur.as_mut()
+                && (pending_wakes > c.top_tag_wakes || c.top_tag.is_empty()) {
                     c.top_tag_wakes = pending_wakes;
                     c.top_tag = t.to_string();
                 }
-            }
-        }
     }
     if let Some(prev) = cur {
         out.push(prev);
@@ -1715,7 +1708,7 @@ pub fn cmd_runtime_audit(ctx: &Ctx, opts: &RuntimeAuditOpts) -> i32 {
             }
             // Always show top cumulative i2c_geni IRQs if not in idle top
             let mut i2c_rows: Vec<&IrqRow> = rows.iter().filter(|r| r.desc.contains("i2c_geni")).collect();
-            i2c_rows.sort_by(|a, b| b.total.cmp(&a.total));
+            i2c_rows.sort_by_key(|b| std::cmp::Reverse(b.total));
             if !i2c_rows.is_empty() {
                 println!("  --- I2C Bus Cumulative Breakdown ---");
                 for r in i2c_rows.iter().take(6) {
@@ -1930,7 +1923,7 @@ pub fn cmd_runtime_audit(ctx: &Ctx, opts: &RuntimeAuditOpts) -> i32 {
             retired_procs.push((*pid, m.args.clone(), rs));
         }
     }
-    retired_procs.sort_by(|a, b| b.2.cmp(&a.2));
+    retired_procs.sort_by_key(|b| std::cmp::Reverse(b.2));
     snap.lineage_proc_count = retired_procs.len();
 
     if opts.wants("mem") {
@@ -2083,7 +2076,7 @@ pub fn cmd_runtime_audit(ctx: &Ctx, opts: &RuntimeAuditOpts) -> i32 {
     if opts.wants("fd") || opts.wants("dmabuf") {
         let fd_detail = parse_fd_detail(secs.get("FD_DETAIL").map(|s| s.as_str()).unwrap_or(""));
         let mut fd_ranked: Vec<(&u32, &PsMeta)> = ps_meta.iter().filter(|(_, m)| m.fd_count > 0).collect();
-        fd_ranked.sort_by(|a, b| b.1.fd_count.cmp(&a.1.fd_count));
+        fd_ranked.sort_by_key(|b| std::cmp::Reverse(b.1.fd_count));
 
         // Capture Launcher3 specific metrics for baseline diffing
         for (pid, m) in &ps_meta {
@@ -2213,7 +2206,7 @@ pub fn cmd_runtime_audit(ctx: &Ctx, opts: &RuntimeAuditOpts) -> i32 {
                 vctx_per_s: vctx_rate_by_pid.get(pid).copied().unwrap_or(0.0),
             });
         }
-        daemons.sort_by(|a, b| (b.rss_kb + b.swap_kb).cmp(&(a.rss_kb + a.swap_kb)));
+        daemons.sort_by_key(|b| std::cmp::Reverse(b.rss_kb + b.swap_kb));
         let total_vnd_kb: u64 = daemons.iter().map(|d| d.rss_kb + d.swap_kb).sum();
         let total_vnd_thr: u32 = daemons.iter().map(|d| d.threads).sum();
         snap.vendor_daemon_count = daemons.len();
@@ -2231,7 +2224,7 @@ pub fn cmd_runtime_audit(ctx: &Ctx, opts: &RuntimeAuditOpts) -> i32 {
             .into_iter()
             .map(|(k, (c, kb, t))| (k, c, kb, t))
             .collect();
-        cat_ranked.sort_by(|a, b| b.2.cmp(&a.2));
+        cat_ranked.sort_by_key(|b| std::cmp::Reverse(b.2));
 
         if !opts.json {
             println!(
@@ -2259,16 +2252,14 @@ pub fn cmd_runtime_audit(ctx: &Ctx, opts: &RuntimeAuditOpts) -> i32 {
                     trunc(&d.name, 36)
                 );
             }
-            if opts.full {
-                if let Some(wc) = pt_sub.get("hot_wchan") {
-                    if !wc.trim().is_empty() {
+            if opts.full
+                && let Some(wc) = pt_sub.get("hot_wchan")
+                    && !wc.trim().is_empty() {
                         println!("  --- Hot Daemon Thread Wchans ---");
                         for ln in wc.lines() {
                             println!("    {ln}");
                         }
                     }
-                }
-            }
         }
 
         gates.push(GateRow {

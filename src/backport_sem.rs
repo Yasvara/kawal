@@ -109,11 +109,10 @@ pub fn find_series_siblings(
     );
     let mut rows: Vec<(String, String)> = Vec::new();
     for ln in out.lines() {
-        if let Some((h, s)) = ln.split_once('\t') {
-            if !h.is_empty() && !s.is_empty() {
+        if let Some((h, s)) = ln.split_once('\t')
+            && !h.is_empty() && !s.is_empty() {
                 rows.push((h.to_string(), s.to_string()));
             }
-        }
     }
     if rows.len() <= 1 {
         return None;
@@ -462,7 +461,7 @@ fn find_local_fn_sigs(ctx: &Ctx, orig_path: &str, sym: &str) -> Vec<FnSigMatch> 
         }
         let clean_joined = strip_c_comments(&joined);
         // Verify it looks like a real prototype/definition (followed by `{` or `;` after `)`)
-        if let Some(ar) = count_fn_params(&clean_joined) {
+        if let Some(ar) = count_fn_params(clean_joined) {
             let compact: String = clean_joined
                 .split_whitespace()
                 .collect::<Vec<_>>()
@@ -518,8 +517,8 @@ fn fetch_upstream_sym_info(
                 let b = t[..p].trim();
                 !b.is_empty() && looks_like_decl_prefix(b)
             }));
-        if is_good {
-            if let Ok(lno) = lno_s.parse::<usize>() {
+        if is_good
+            && let Ok(lno) = lno_s.parse::<usize>() {
                 // Grab up to 5 lines from upstream blob for inline wrapper clarity!
                 let spec = format!("{full_sha}:{file}");
                 let blob = git_in(up_path, &["show", &spec]);
@@ -537,7 +536,6 @@ fn fetch_upstream_sym_info(
                 def_snippet = Some(snip);
                 break;
             }
-        }
     }
 
     // 2. Find which upstream commit in v6.12..full_sha introduced `sym`
@@ -705,6 +703,7 @@ pub fn extract_new_fields_in_hunk(h: &PatchHunk) -> BTreeSet<String> {
 
 /// Analyze a hunk for API arity drift, missing symbols/constants/fields (with upstream definitions!),
 /// and atomic-context sleeping bugs.
+#[allow(clippy::too_many_arguments)]
 pub fn analyze_hunk_semantics(
     ctx: &Ctx,
     up_path: &Path,
@@ -742,11 +741,10 @@ pub fn analyze_hunk_semantics(
                     if let Some(nm) = rest.split(|c: char| !is_ident_char(c as u8)).next() {
                         patch_defined.insert(nm.to_string());
                     }
-                } else if let Some(fnm) = extract_func_name(t) {
-                    if !t.ends_with(';') || t.starts_with("static ") || t.starts_with("extern ") {
+                } else if let Some(fnm) = extract_func_name(t)
+                    && (!t.ends_with(';') || t.starts_with("static ") || t.starts_with("extern ")) {
                         patch_defined.insert(fnm);
                     }
-                }
             }
         }
     }
@@ -980,8 +978,7 @@ pub fn discover_atomic_lock_wrappers(file_txt: &str) -> HashMap<String, String> 
             && !ln.trim_end().ends_with(';')
             && (ln.contains("_lock(") || ln.contains("lock_"))
             && !ln.contains("unlock")
-        {
-            if let Some(fnm) = extract_func_name(ln) {
+            && let Some(fnm) = extract_func_name(ln) {
                 let end = (i + 15).min(n);
                 let mut body = String::new();
                 let mut closed = false;
@@ -1002,7 +999,6 @@ pub fn discover_atomic_lock_wrappers(file_txt: &str) -> HashMap<String, String> 
                     }
                 }
             }
-        }
         i += 1;
     }
     wrappers
@@ -1054,14 +1050,12 @@ pub fn detect_atomic_sleep_in_hunk(
     // Identify the function being edited (either from hunk header or modified function def in hunk)
     let mut fn_name = extract_func_name(&h.func_ctx);
     for l in &h.lines {
-        if let Some(body) = l.strip_prefix('+').or_else(|| l.strip_prefix('-')) {
-            if !body.starts_with(' ') && !body.starts_with('\t') && body.contains('(') {
-                if let Some(f) = extract_func_name(body) {
+        if let Some(body) = l.strip_prefix('+').or_else(|| l.strip_prefix('-'))
+            && !body.starts_with(' ') && !body.starts_with('\t') && body.contains('(')
+                && let Some(f) = extract_func_name(body) {
                     fn_name = Some(f);
                     break;
                 }
-            }
-        }
     }
     let Some(fn_name) = fn_name else {
         return Vec::new();
@@ -1183,46 +1177,40 @@ pub fn detect_extra_callers(ctx: &Ctx, fp: &FilePatch, all_fps: &[FilePatch]) ->
         let mut add_sigs: HashMap<String, String> = HashMap::new();
         for l in &h.lines {
             if let Some(body) = l.strip_prefix('-') {
-                if !body.starts_with(' ') && !body.starts_with('\t') && body.contains('(') {
-                    if let Some(fnm) = extract_func_name(body) {
+                if !body.starts_with(' ') && !body.starts_with('\t') && body.contains('(')
+                    && let Some(fnm) = extract_func_name(body) {
                         let is_static = body.trim_start().starts_with("static ");
                         del_sigs.insert(fnm, (body.trim().to_string(), is_static));
                     }
-                }
-            } else if let Some(body) = l.strip_prefix('+') {
-                if !body.starts_with(' ') && !body.starts_with('\t') && body.contains('(') {
-                    if let Some(fnm) = extract_func_name(body) {
+            } else if let Some(body) = l.strip_prefix('+')
+                && !body.starts_with(' ') && !body.starts_with('\t') && body.contains('(')
+                    && let Some(fnm) = extract_func_name(body) {
                         add_sigs.insert(fnm, body.trim().to_string());
                     }
-                }
-            }
         }
         for (fnm, (dline, is_static)) in del_sigs {
-            if let Some(aline) = add_sigs.get(&fnm) {
-                if dline != *aline {
+            if let Some(aline) = add_sigs.get(&fnm)
+                && dline != *aline {
                     // Also capture multi-line signature changes (e.g. arg on line 2 changed)
                     sig_changed.push((fnm, is_static));
                 }
-            }
         }
         // Also check when hunk context is inside a function header (e.g. 2nd param line changed while line 1 stayed in context)
         for (idx, l) in h.lines.iter().enumerate() {
-            if let Some(body) = l.strip_prefix(' ') {
-                if !body.starts_with(' ') && !body.starts_with('\t') && body.contains('(') && !body.contains(')') {
+            if let Some(body) = l.strip_prefix(' ')
+                && !body.starts_with(' ') && !body.starts_with('\t') && body.contains('(') && !body.contains(')') {
                     // Check if next 1..3 lines contain a `-`/`+` param line
                     let next_changed = h.lines[idx + 1..(idx + 4).min(h.lines.len())]
                         .iter()
                         .any(|nl| nl.starts_with('-') || nl.starts_with('+'));
-                    if next_changed {
-                        if let Some(fnm) = extract_func_name(body) {
+                    if next_changed
+                        && let Some(fnm) = extract_func_name(body) {
                             let is_static = body.trim_start().starts_with("static ");
                             if !sig_changed.iter().any(|(n, _)| n == &fnm) {
                                 sig_changed.push((fnm, is_static));
                             }
                         }
-                    }
                 }
-            }
         }
     }
 
@@ -1276,11 +1264,9 @@ pub fn detect_extra_callers(ctx: &Ctx, fp: &FilePatch, all_fps: &[FilePatch]) ->
                     && !ln.as_bytes()[0].is_ascii_whitespace()
                     && ln.contains('(')
                     && !ln.trim_end().ends_with(';')
-                {
-                    if let Some(ef) = extract_func_name(ln) {
+                    && let Some(ef) = extract_func_name(ln) {
                         cur_enclosing = ef;
                     }
-                }
                 if !ln.contains(&needle) {
                     continue;
                 }

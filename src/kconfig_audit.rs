@@ -93,11 +93,10 @@ pub fn parse_kconfig_source_line(line: &str) -> Option<(bool, bool, String)> {
         return None;
     }
     // If indented (possibly inside `if ... endif` or `help`), require quoted path or Kconfig path shape
-    if !quoted && (line.starts_with('\t') || line.starts_with("  ")) {
-        if !target.contains('/') && !target.contains("Kconfig") {
+    if !quoted && (line.starts_with('\t') || line.starts_with("  "))
+        && !target.contains('/') && !target.contains("Kconfig") {
             return None;
         }
-    }
     Some((opt, rel, target.to_string()))
 }
 
@@ -106,11 +105,7 @@ pub fn parse_kconfig_sym_def(line: &str) -> Option<String> {
     let code = line.split('#').next().unwrap_or("").trim();
     let rest = if let Some(r) = code.strip_prefix("menuconfig") {
         r
-    } else if let Some(r) = code.strip_prefix("config") {
-        r
-    } else {
-        return None;
-    };
+    } else { code.strip_prefix("config")? };
     if !rest.starts_with(|c: char| c.is_ascii_whitespace()) {
         return None;
     }
@@ -246,13 +241,12 @@ pub fn eval_config_fragments(fragments: &[(String, String)]) -> BTreeMap<String,
         for raw in txt.lines() {
             let t = raw.trim();
             if let Some(rest) = t.strip_prefix("# CONFIG_") {
-                if let Some(sym) = rest.strip_suffix(" is not set") {
-                    if !sym.is_empty() {
+                if let Some(sym) = rest.strip_suffix(" is not set")
+                    && !sym.is_empty() {
                         map.insert(sym.to_string(), (CfgVal::Disabled, name.clone()));
                     }
-                }
-            } else if let Some(rest) = t.strip_prefix("CONFIG_") {
-                if let Some((sym, val)) = rest.split_once('=') {
+            } else if let Some(rest) = t.strip_prefix("CONFIG_")
+                && let Some((sym, val)) = rest.split_once('=') {
                     let sym = sym.trim();
                     let val = val.trim();
                     if !sym.is_empty() && !val.is_empty() {
@@ -264,7 +258,6 @@ pub fn eval_config_fragments(fragments: &[(String, String)]) -> BTreeMap<String,
                         map.insert(sym.to_string(), (cv, name.clone()));
                     }
                 }
-            }
         }
     }
     map
@@ -468,13 +461,11 @@ pub fn run_kconfig_audit(
             for ln in diff.lines() {
                 if let Some(p) = ln.strip_prefix("--- a/") {
                     cur = p.trim().to_string();
-                } else if let Some(rem) = ln.strip_prefix('-') {
-                    if !ln.starts_with("---") {
-                        if let Some(sym) = parse_kconfig_sym_def(rem) {
+                } else if let Some(rem) = ln.strip_prefix('-')
+                    && !ln.starts_with("---")
+                        && let Some(sym) = parse_kconfig_sym_def(rem) {
                             dropped_from_file.entry(sym).or_insert_with(|| cur.clone());
                         }
-                    }
-                }
             }
         }
 
@@ -506,9 +497,9 @@ pub fn run_kconfig_audit(
             if let Some(p) = ln.strip_prefix("+++ b/") {
                 cur_file = p.trim().to_string();
             } else if let Some(rem) = ln.strip_prefix('-') {
-                if !ln.starts_with("---") {
-                    if let Some((_, is_rel, raw_tgt)) = parse_kconfig_source_line(rem) {
-                        if let Some(exp) = expand_kconfig_vars(&raw_tgt, "arm64") {
+                if !ln.starts_with("---")
+                    && let Some((_, is_rel, raw_tgt)) = parse_kconfig_source_line(rem)
+                        && let Some(exp) = expand_kconfig_vars(&raw_tgt, "arm64") {
                             let full_rel = if is_rel {
                                 let par = Path::new(&cur_file)
                                     .parent()
@@ -524,12 +515,10 @@ pub fn run_kconfig_audit(
                             };
                             removed_sources.push((cur_file.clone(), full_rel));
                         }
-                    }
-                }
-            } else if let Some(add) = ln.strip_prefix('+') {
-                if !ln.starts_with("+++") {
-                    if let Some((_, is_rel, raw_tgt)) = parse_kconfig_source_line(add) {
-                        if let Some(exp) = expand_kconfig_vars(&raw_tgt, "arm64") {
+            } else if let Some(add) = ln.strip_prefix('+')
+                && !ln.starts_with("+++")
+                    && let Some((_, is_rel, raw_tgt)) = parse_kconfig_source_line(add)
+                        && let Some(exp) = expand_kconfig_vars(&raw_tgt, "arm64") {
                             let full_rel = if is_rel {
                                 let par = Path::new(&cur_file)
                                     .parent()
@@ -545,9 +534,6 @@ pub fn run_kconfig_audit(
                             };
                             added_sources.insert(full_rel);
                         }
-                    }
-                }
-            }
         }
         for (kfile, tgt) in removed_sources {
             if added_sources.contains(&tgt) {
@@ -571,14 +557,14 @@ pub fn run_kconfig_audit(
                     continue;
                 }
                 let tr = rem.trim();
-                if let Some(after) = tr.strip_prefix("obj-$(CONFIG_") {
-                    if let Some((sym, rhs)) = after.split_once(')') {
+                if let Some(after) = tr.strip_prefix("obj-$(CONFIG_")
+                    && let Some((sym, rhs)) = after.split_once(')') {
                         let is_en = matches!(
                             effective.get(sym),
                             Some((CfgVal::Enabled(v), _)) if v == "y" || v == "m"
                         );
-                        if is_en {
-                            if let Some((_, objs_str)) = rhs.split_once('=') {
+                        if is_en
+                            && let Some((_, objs_str)) = rhs.split_once('=') {
                                 let cur_txt = fs::read_to_string(ctx.repo.join(&cur_mk))
                                     .unwrap_or_default();
                                 if !cur_txt.contains(&format!("CONFIG_{sym}")) {
@@ -599,9 +585,7 @@ pub fn run_kconfig_audit(
                                     }
                                 }
                             }
-                        }
                     }
-                }
             }
         }
     }
@@ -901,7 +885,8 @@ pub fn run_merge_audit(
 
     // Check B: DIFF-BLOAT (even if file is NOT byte-equal to `theirs`, e.g. 1-line tweak after wipe!)
     let wipe_set: HashSet<&str> = hard_wipes.iter().map(|w| w.path.as_str()).collect();
-    let mut bloat_hits: Vec<(String, (usize, usize), (usize, usize))> = Vec::new();
+    type BloatHit = (String, (usize, usize), (usize, usize));
+    let mut bloat_hits: Vec<BloatHit> = Vec::new();
     for (path, &(ha, hd)) in &ns_head {
         if wipe_set.contains(path.as_str()) {
             continue;
@@ -921,7 +906,7 @@ pub fn run_merge_audit(
             bloat_hits.push((path.clone(), (ha, hd), (ua, ud)));
         }
     }
-    bloat_hits.sort_by(|a, b| (b.1 .0 + b.1 .1).cmp(&(a.1 .0 + a.1 .1)));
+    bloat_hits.sort_by_key(|b| std::cmp::Reverse(b.1 .0 + b.1 .1));
 
     // Check C: HELD-OURS advisory (built non-CLO files untouched by merge while upstream changed them,
     // filtering out fixes ALREADY present in ACK/CLO prior to this merge!)

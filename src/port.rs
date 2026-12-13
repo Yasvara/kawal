@@ -114,11 +114,10 @@ fn auto_detect_latest_stable_tag(ctx: &Ctx) -> Option<String> {
     let mut best: Option<(u64, String)> = None;
     for ln in out.lines() {
         let t = ln.trim();
-        if let Some(sub) = t.strip_prefix("v6.6.").and_then(|s| s.parse::<u64>().ok()) {
-            if best.as_ref().map_or(true, |(b, _)| sub > *b) {
+        if let Some(sub) = t.strip_prefix("v6.6.").and_then(|s| s.parse::<u64>().ok())
+            && best.as_ref().is_none_or(|(b, _)| sub > *b) {
                 best = Some((sub, t.to_string()));
             }
-        }
     }
     best.map(|(_, t)| t)
 }
@@ -132,11 +131,10 @@ fn ls_tree_blob_map(repo: &Path, rev: &str) -> HashMap<String, String> {
         let _mode = it.next();
         let kind = it.next();
         let sha = it.next();
-        if kind == Some("blob") {
-            if let Some(s) = sha {
+        if kind == Some("blob")
+            && let Some(s) = sha {
                 map.insert(path.to_string(), s.to_string());
             }
-        }
     }
     map
 }
@@ -222,12 +220,11 @@ pub fn cmd_port_delta(
         }
         // Check if file is byte-identical to latest Linux 6.6 stable tag (subsumed by 6.12!)
         if let Some(ref sb) = stable_blobs {
-            if let (Some(hb), Some(stb)) = (head_blobs.get(path), sb.get(path)) {
-                if hb == stb {
+            if let (Some(hb), Some(stb)) = (head_blobs.get(path), sb.get(path))
+                && hb == stb {
                     subsumed_count += 1;
                     continue;
                 }
-            }
             // Deleted in HEAD and also absent in stable tag
             if st == "D" && !sb.contains_key(path) {
                 subsumed_count += 1;
@@ -594,8 +591,8 @@ pub fn is_guarded_for_older_kernel(lines: &[&str], lno_1b: usize, target_minor: 
             if t.contains("KERNEL_VERSION") {
                 // e.g. `#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)` -> inactive on 6.12 if !in_else
                 // e.g. `#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)` -> inactive on 6.12 if in_else!
-                if let Some((maj, min)) = parse_kernel_version_macro(t) {
-                    if maj == 6 && min <= target_minor {
+                if let Some((maj, min)) = parse_kernel_version_macro(t)
+                    && maj == 6 && min <= target_minor {
                         let is_lt = t.contains('<') && !t.contains(">=");
                         let is_ge = t.contains(">=");
                         if is_lt && !in_else {
@@ -605,7 +602,6 @@ pub fn is_guarded_for_older_kernel(lines: &[&str], lno_1b: usize, target_minor: 
                             return true;
                         }
                     }
-                }
             }
             // Only inspect the innermost enclosing #if
             if !in_else {
@@ -1046,11 +1042,10 @@ fn collect_kconfig_symbols(kernel_dir: &Path) -> HashSet<String> {
     for ln in out.lines() {
         let mut it = ln.split_whitespace();
         let kw = it.next().unwrap_or("");
-        if kw == "config" || kw == "menuconfig" {
-            if let Some(sym) = it.next() {
+        if (kw == "config" || kw == "menuconfig")
+            && let Some(sym) = it.next() {
                 syms.insert(sym.to_string());
             }
-        }
     }
     syms
 }
@@ -1088,15 +1083,14 @@ pub fn cmd_port_config_check(ctx: &Ctx, frag_path: &Path, target_dir_opt: Option
                     missing_enabled.push((lno, sym.to_string(), val.to_string()));
                 }
             }
-        } else if let Some(rest) = t.strip_prefix("# CONFIG_") {
-            if let Some(sym) = rest.strip_suffix(" is not set") {
+        } else if let Some(rest) = t.strip_prefix("# CONFIG_")
+            && let Some(sym) = rest.strip_suffix(" is not set") {
                 if valid.contains(sym) {
                     disabled_ok += 1;
                 } else {
                     missing_disabled.push((lno, sym.to_string()));
                 }
             }
-        }
     }
 
     println!("  Kconfig symbols indexed : {}", valid.len());
@@ -1385,13 +1379,12 @@ fn check_kabi_reserve_integrity(target_kernel: &Path, upstream_ref_opt: Option<&
     for ln in diff.lines() {
         if let Some(p) = ln.strip_prefix("+++ b/") {
             cur_file = p.trim().to_string();
-        } else if let Some(r) = ln.strip_prefix('-') {
-            if !ln.starts_with("---")
+        } else if let Some(r) = ln.strip_prefix('-')
+            && !ln.starts_with("---")
                 && (r.contains("ANDROID_KABI_RESERVE") || r.contains("ANDROID_OEM_DATA"))
             {
                 drops.push(format!("{cur_file}: removed `{}`", r.trim()));
             }
-        }
     }
     (drops.len(), drops)
 }
@@ -1421,8 +1414,8 @@ pub fn cmd_port_kabi_check(
             abi_lists.push(ent.file_name().to_string_lossy().into_owned());
         }
     }
-    if abi_lists.is_empty() {
-        if let Ok(rd) = fs::read_dir(&android_dir) {
+    if abi_lists.is_empty()
+        && let Ok(rd) = fs::read_dir(&android_dir) {
             for ent in rd.flatten() {
                 let n = ent.file_name().to_string_lossy().into_owned();
                 if n.starts_with("abi_gki_aarch64") {
@@ -1430,7 +1423,6 @@ pub fn cmd_port_kabi_check(
                 }
             }
         }
-    }
     abi_lists.sort();
     let has_qcom = abi_lists.iter().any(|n| n == "abi_gki_aarch64_qcom" || n == "qcom");
     let has_xiaomi = abi_lists.iter().any(|n| n == "abi_gki_aarch64_xiaomi" || n == "xiaomi");
@@ -1555,13 +1547,11 @@ pub fn cmd_port_kabi_check(
         let txt = fs::read_to_string(&onyx_cfg).unwrap_or_default();
         let mut missing_en = Vec::new();
         for raw in txt.lines() {
-            if let Some(rest) = raw.trim().strip_prefix("CONFIG_") {
-                if let Some((sym, _)) = rest.split_once('=') {
-                    if !valid.contains(sym) {
+            if let Some(rest) = raw.trim().strip_prefix("CONFIG_")
+                && let Some((sym, _)) = rest.split_once('=')
+                    && !valid.contains(sym) {
                         missing_en.push(sym.to_string());
                     }
-                }
-            }
         }
         if missing_en.is_empty() {
             println!("  [PASS] 100% of enabled CONFIG_* in onyx_perf.config exist in target Kconfig");
@@ -1623,11 +1613,10 @@ fn bare_ls_tree_blobs(git_path: &Path, rev: &str) -> HashMap<String, String> {
         let _mode = it.next();
         let kind = it.next();
         let sha = it.next();
-        if kind == Some("blob") {
-            if let Some(s) = sha {
+        if kind == Some("blob")
+            && let Some(s) = sha {
                 map.insert(path.to_string(), s.to_string());
             }
-        }
     }
     map
 }
@@ -1969,12 +1958,11 @@ pub fn cmd_port_overlay_soc(
             None => ctx.repo.join(path).exists(),
         };
         // Skip byte-identical overlapping files immediately
-        if let Some(ref cm) = common_blobs {
-            if cm.get(path) == soc_blobs.get(path) {
+        if let Some(ref cm) = common_blobs
+            && cm.get(path) == soc_blobs.get(path) {
                 identical_skipped += 1;
                 continue;
             }
-        }
 
         let act = classify_soc_overlay_file(path, in_common);
         *counts.entry(act).or_default() += 1;
@@ -1985,8 +1973,8 @@ pub fn cmd_port_overlay_soc(
                 kabi_reviews.push(path.clone());
             }
             OverlayAction::NewFile | OverlayAction::QcomReplace => {
-                if apply {
-                    if let Some(bytes) = bare_show_bytes(soc_git, soc_ref, path) {
+                if apply
+                    && let Some(bytes) = bare_show_bytes(soc_git, soc_ref, path) {
                         let dst = ctx.repo.join(path);
                         if let Some(par) = dst.parent() {
                             let _ = fs::create_dir_all(par);
@@ -1996,7 +1984,6 @@ pub fn cmd_port_overlay_soc(
                             return 1;
                         }
                     }
-                }
             }
             OverlayAction::MakefileMerge => {
                 let common_txt = match common_opt {
@@ -2005,12 +1992,11 @@ pub fn cmd_port_overlay_soc(
                 };
                 let soc_txt = bare_show_str(soc_git, soc_ref, path).unwrap_or_default();
                 let (merged, added, colls) = smart_merge_makefile(&common_txt, &soc_txt);
-                if apply && added > 0 {
-                    if let Err(e) = fs::write(ctx.repo.join(path), merged) {
+                if apply && added > 0
+                    && let Err(e) = fs::write(ctx.repo.join(path), merged) {
                         eprintln!("!! write failed for {path}: {e}");
                         return 1;
                     }
-                }
                 mf_merges.push((path.clone(), added, colls));
             }
             OverlayAction::KconfigMerge => {
@@ -2020,12 +2006,11 @@ pub fn cmd_port_overlay_soc(
                 };
                 let soc_txt = bare_show_str(soc_git, soc_ref, path).unwrap_or_default();
                 let (merged, added, dups) = smart_merge_kconfig(&common_txt, &soc_txt);
-                if apply && added > 0 {
-                    if let Err(e) = fs::write(ctx.repo.join(path), merged) {
+                if apply && added > 0
+                    && let Err(e) = fs::write(ctx.repo.join(path), merged) {
                         eprintln!("!! write failed for {path}: {e}");
                         return 1;
                     }
-                }
                 kc_merges.push((path.clone(), added, dups));
             }
         }
@@ -2170,8 +2155,8 @@ pub fn cmd_port_kbuild_audit(ctx: &Ctx, target_opt: Option<&Path>) -> i32 {
         if kf.starts_with("Documentation/") || kf.starts_with("tools/") || kf.starts_with("scripts/") {
             continue;
         }
-        if let Some(q1) = code.find('"') {
-            if let Some(q2) = code[q1 + 1..].find('"') {
+        if let Some(q1) = code.find('"')
+            && let Some(q2) = code[q1 + 1..].find('"') {
                 let target = &code[q1 + 1..q1 + 1 + q2];
                 if target.contains('$') || target.contains('*') {
                     continue;
@@ -2180,7 +2165,6 @@ pub fn cmd_port_kbuild_audit(ctx: &Ctx, target_opt: Option<&Path>) -> i32 {
                     missing_sources.push(format!("{kf}:{lno} -> missing `{target}`"));
                 }
             }
-        }
     }
     if missing_sources.is_empty() {
         println!("  [PASS] 0 broken Kconfig `source \"...\"` includes");
@@ -2318,12 +2302,11 @@ pub fn cmd_port_header_diff(
             &["--no-filename", "--no-line-number", "-g", "*.c", "-g", "*.h", r#"^\s*#\s*include\s*<[^>]+>"#],
         );
         for ln in out.lines() {
-            if let (Some(a), Some(b)) = (ln.find('<'), ln.find('>')) {
-                if b > a + 1 {
+            if let (Some(a), Some(b)) = (ln.find('<'), ln.find('>'))
+                && b > a + 1 {
                     let h = ln[a + 1..b].trim();
                     *used_headers.entry(h.to_string()).or_default() += 1;
                 }
-            }
         }
     }
 
@@ -2376,7 +2359,7 @@ pub fn cmd_port_header_diff(
 
     if !missing.is_empty() {
         println!("\n[!] Headers present in 6.6 kernel & included by modules/Xiaomi, but ABSENT in KP 5.0:");
-        missing.sort_by(|a, b| b.1.cmp(&a.1));
+        missing.sort_by_key(|b| std::cmp::Reverse(b.1));
         for (h, cnt) in &missing {
             println!("  {:>4} includes  <{h}>", cnt);
         }
@@ -2385,7 +2368,7 @@ pub fn cmd_port_header_diff(
     }
 
     println!("\nTop QCOM soc-repo headers depended on by modules/Xiaomi:");
-    from_soc.sort_by(|a, b| b.1.cmp(&a.1));
+    from_soc.sort_by_key(|b| std::cmp::Reverse(b.1));
     for (h, cnt) in from_soc.iter().take(25) {
         println!("  {:>4} includes  <{h}>", cnt);
     }
@@ -2594,7 +2577,7 @@ pub fn cmd_port_build_diag(log_path: &Path, top: usize) -> i32 {
 
     println!("\n[1] Errors by root-cause category:");
     let mut cats: Vec<_> = by_cat.iter().collect();
-    cats.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    cats.sort_by_key(|b| std::cmp::Reverse(b.1.len()));
     for (cat, list) in &cats {
         println!("  {:<20} {:>4} unique errors", cat, list.len());
     }

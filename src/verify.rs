@@ -93,8 +93,8 @@ fn check_merge_chain(ctx: &Ctx, from: Option<&str>, to: Option<&str>, base: &str
                 println!("  !! TARGET NOT MERGED: {t} is NOT an ancestor of HEAD");
                 issues += 1;
             }
-            if let (Some((pf, nf)), Some((pt, nt))) = (parse_ver_tag(f), parse_ver_tag(t)) {
-                if pf == pt && nt > nf && nt - nf <= 200 {
+            if let (Some((pf, nf)), Some((pt, nt))) = (parse_ver_tag(f), parse_ver_tag(t))
+                && pf == pt && nt > nf && nt - nf <= 200 {
                     let mut total = 0usize;
                     let mut merged = 0usize;
                     let mut missing = Vec::new();
@@ -117,7 +117,6 @@ fn check_merge_chain(ctx: &Ctx, from: Option<&str>, to: Option<&str>, base: &str
                     }
                     tag_info = format!("{merged}/{total} tags");
                 }
-            }
         }
     }
 
@@ -236,11 +235,10 @@ pub(crate) fn parse_added_lines_by_file(diff: &str) -> HashMap<String, HashSet<u
                 map.entry(f.clone()).or_default().insert(new_line);
             }
             new_line += 1;
-        } else if !ln.starts_with('-') && !ln.starts_with('\\') && !ln.starts_with("diff ") && !ln.starts_with("index ") {
-            if cur_file.is_some() && new_line > 0 {
+        } else if !ln.starts_with('-') && !ln.starts_with('\\') && !ln.starts_with("diff ") && !ln.starts_with("index ")
+            && cur_file.is_some() && new_line > 0 {
                 new_line += 1;
             }
-        }
     }
     map
 }
@@ -439,8 +437,8 @@ pub(crate) fn scan_dup_fallthrough_labels(
             }
             j += 1;
         }
-        if !broke && !stmts1.is_empty() {
-            if let Some(l2_idx) = next_lbl_idx {
+        if !broke && !stmts1.is_empty()
+            && let Some(l2_idx) = next_lbl_idx {
                 let lbl2 = strip_c_comments(lines[l2_idx]).trim();
                 let mut k = l2_idx + 1;
                 while k < lines.len() && k <= l2_idx + 5 {
@@ -457,18 +455,16 @@ pub(crate) fn scan_dup_fallthrough_labels(
                         break;
                     }
                     let lno2 = k + 1;
-                    if let Some((lno1, _)) = stmts1.iter().find(|(_, s)| s == t2) {
-                        if added.contains(lno1) || added.contains(&lno2) {
+                    if let Some((lno1, _)) = stmts1.iter().find(|(_, s)| s == t2)
+                        && (added.contains(lno1) || added.contains(&lno2)) {
                             hits.push(format!(
                                 "{path}:L{lno1}/L{lno2}: fallthrough {lbl1} -> {lbl2} repeats `{}`",
                                 truncate_str(t2, 72)
                             ));
                         }
-                    }
                     k += 1;
                 }
             }
-        }
         idx += 1;
     }
     hits
@@ -581,8 +577,8 @@ pub(crate) fn scan_dup_local_decls(
         let opens = code.bytes().filter(|&c| c == b'{').count() as i32;
         let closes = code.bytes().filter(|&c| c == b'}').count() as i32;
 
-        if brace_depth == 1 && opens == 0 && closes == 0 {
-            if let Some(vname) = parse_simple_local_var(raw) {
+        if brace_depth == 1 && opens == 0 && closes == 0
+            && let Some(vname) = parse_simple_local_var(raw) {
                 let key = (vname.clone(), bstack.clone());
                 if let Some(&prev) = seen.get(&key) {
                     if added.contains(&lno) || added.contains(&prev) {
@@ -594,7 +590,6 @@ pub(crate) fn scan_dup_local_decls(
                     seen.insert(key, lno);
                 }
             }
-        }
 
         let prev_depth = brace_depth;
         brace_depth = (brace_depth + opens - closes).max(0);
@@ -705,7 +700,7 @@ fn run_dup_scan(
         .filter(|f| {
             is_c_source(f)
                 && (all_files || is_built_file(ctx, f))
-                && diff_vs_up.as_ref().map_or(true, |set| set.contains(*f))
+                && diff_vs_up.as_ref().is_none_or(|set| set.contains(*f))
         })
         .cloned()
         .collect();
@@ -734,19 +729,19 @@ fn run_dup_scan(
 
         // Collect sibling header macro aliases for `.c` files (catches CLO macro-aliased functions!)
         let mut sibling_macro_aliases: HashMap<String, String> = HashMap::new();
-        if path.ends_with(".c") {
-            if let Some(dir) = full.parent() {
-                if let Ok(rd) = fs::read_dir(dir) {
+        if path.ends_with(".c")
+            && let Some(dir) = full.parent()
+                && let Ok(rd) = fs::read_dir(dir) {
                     for ent in rd.flatten() {
                         let p = ent.path();
-                        if p.extension().and_then(|e| e.to_str()) == Some("h") {
-                            if let Ok(htxt) = fs::read_to_string(&p) {
+                        if p.extension().and_then(|e| e.to_str()) == Some("h")
+                            && let Ok(htxt) = fs::read_to_string(&p) {
                                 let hname = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                                 for hln in htxt.lines() {
                                     let t = hln.trim();
-                                    if let Some(ah) = t.strip_prefix('#') {
-                                        if let Some(rest) = ah.trim_start().strip_prefix("define") {
-                                            if rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+                                    if let Some(ah) = t.strip_prefix('#')
+                                        && let Some(rest) = ah.trim_start().strip_prefix("define")
+                                            && rest.starts_with(|c: char| c.is_ascii_whitespace()) {
                                                 let parts: Vec<&str> = rest.split_whitespace().collect();
                                                 // Object-like alias `#define foo bar` (no `(` attached to foo)
                                                 if parts.len() == 2
@@ -758,15 +753,10 @@ fn run_dup_scan(
                                                     sibling_macro_aliases.insert(parts[0].to_string(), format!("{hname} -> {}", parts[1]));
                                                 }
                                             }
-                                        }
-                                    }
                                 }
                             }
-                        }
                     }
                 }
-            }
-        }
 
         // 2a. Duplicate #define in same preprocessor branch (where >=1 was added in base..head)
         let mut branch_stack: Vec<(usize, usize)> = Vec::new();
@@ -869,13 +859,12 @@ fn run_dup_scan(
                     let fname = &before[i..];
                     let left = before[..i].trim();
                     if !left.is_empty() && fname.len() >= 4 && !C_KEYWORDS.contains(&fname) && !NOT_A_CALL.contains(&fname) {
-                        if added.contains(&lno) {
-                            if let Some(alias_info) = sibling_macro_aliases.get(fname) {
+                        if added.contains(&lno)
+                            && let Some(alias_info) = sibling_macro_aliases.get(fname) {
                                 hit.macro_shadows.push(format!(
                                     "{path}:L{lno}: new function `{fname}()` is macro-aliased in sibling header ({alias_info})"
                                 ));
                             }
-                        }
                         let key = (fname.to_string(), bstack.clone());
                         if let Some(&prev) = seen_fns.get(&key) {
                             if added.contains(&lno) || added.contains(&prev) {
@@ -897,11 +886,10 @@ fn run_dup_scan(
             // 2f. Collect newly added col-0 `struct foo {` in .c for batched include/ redefinition check
             for (idx, raw) in lines.iter().enumerate() {
                 let lno = idx + 1;
-                if added.contains(&lno) {
-                    if let Some(sname) = parse_col0_struct_def(raw) {
+                if added.contains(&lno)
+                    && let Some(sname) = parse_col0_struct_def(raw) {
                         hit.added_structs.push((sname, path.clone(), lno));
                     }
-                }
             }
         }
 
@@ -1009,16 +997,15 @@ fn run_dup_scan(
             let (_, out) = rg(&ctx.repo, &["-n", "-g", "*.h", &pat, "include", "arch/arm64/include"]);
             for ln in out.lines() {
                 let p: Vec<&str> = ln.splitn(3, ':').collect();
-                if p.len() == 3 {
-                    if let Some(sname) = parse_col0_struct_def(p[2]) {
+                if p.len() == 3
+                    && let Some(sname) = parse_col0_struct_def(p[2]) {
                         hdr_map.entry(sname).or_default().push(format!("{}:{}", p[0], p[1]));
                     }
-                }
             }
         }
         for (sname, cpath, lno) in &added_structs {
-            if let Some(hlocs) = hdr_map.get(sname) {
-                if let Ok(ctxt) = fs::read_to_string(ctx.repo.join(cpath)) {
+            if let Some(hlocs) = hdr_map.get(sname)
+                && let Ok(ctxt) = fs::read_to_string(ctx.repo.join(cpath)) {
                     for hloc in hlocs {
                         let hfile = hloc.split(':').next().unwrap_or("");
                         let hbase = Path::new(hfile)
@@ -1033,7 +1020,6 @@ fn run_dup_scan(
                         }
                     }
                 }
-            }
         }
     }
 
@@ -1128,27 +1114,25 @@ fn run_struct_loss(ctx: &Ctx, base: &str, head: &str, all_files: bool) -> (i32, 
         }
         // Only treat lines indented with tabs/spaces (struct members, not top-level globals)
         if let Some(rest) = ln.strip_prefix('-') {
-            if rest.starts_with("--") || !rest.starts_with(|c: char| c == '\t' || c == ' ') || rest.contains('=') {
+            if rest.starts_with("--") || !rest.starts_with(['\t', ' ']) || rest.contains('=') {
                 continue;
             }
-            if let Some(name) = gate::parse_removed_header_decl(ln) {
-                if name.len() >= 5 && !GENERIC_MEMBERS.contains(&name.as_str()) {
+            if let Some(name) = gate::parse_removed_header_decl(ln)
+                && name.len() >= 5 && !GENERIC_MEMBERS.contains(&name.as_str()) {
                     if strip_c_comments(rest).contains(&format!("*{name}")) {
                         ptr_removed.insert(name.clone());
                     }
                     removed_fields.entry(name).or_default().insert(path.clone());
                 }
-            }
         } else if let Some(rest) = ln.strip_prefix('+') {
-            if rest.starts_with("++") || !rest.starts_with(|c: char| c == '\t' || c == ' ') || rest.contains('=') {
+            if rest.starts_with("++") || !rest.starts_with(['\t', ' ']) || rest.contains('=') {
                 continue;
             }
             let fake_minus = format!("-{rest}");
-            if let Some(name) = gate::parse_removed_header_decl(&fake_minus) {
-                if name.len() >= 5 && !strip_c_comments(rest).contains('*') {
+            if let Some(name) = gate::parse_removed_header_decl(&fake_minus)
+                && name.len() >= 5 && !strip_c_comments(rest).contains('*') {
                     val_added.insert(name);
                 }
-            }
         }
     }
 

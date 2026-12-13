@@ -109,11 +109,10 @@ pub fn find_uapi_bare_types(text: &str) -> Vec<(usize, String)> {
                 continue;
             }
         }
-        if let Some(st) = s.find("/*") {
-            if !s[st + 2..].contains("*/") {
+        if let Some(st) = s.find("/*")
+            && !s[st + 2..].contains("*/") {
                 in_blk = true;
             }
-        }
         let code = strip_c_comments(s).trim();
         if code.is_empty() || code.starts_with('#') || code.starts_with('*') {
             continue;
@@ -129,11 +128,10 @@ pub fn find_uapi_bare_types(text: &str) -> Vec<(usize, String)> {
             } else {
                 Some(first)
             };
-            if let Some(ty) = check {
-                if BARE.contains(&ty) && toks.len() >= 2 {
+            if let Some(ty) = check
+                && BARE.contains(&ty) && toks.len() >= 2 {
                     hits.push((idx + 1, format!("bare `{ty}` (use `__{ty}`): {}", truncate_str(code, 72))));
                 }
-            }
         }
     }
     hits
@@ -181,12 +179,11 @@ fn read_all_kbuild_text(tp_dir: &Path) -> String {
                 walk(&p, buf);
             } else {
                 let name = ent.file_name().to_string_lossy().into_owned();
-                if name == "Kbuild" || name == "Makefile" || name.ends_with(".mk") {
-                    if let Ok(t) = fs::read_to_string(&p) {
+                if (name == "Kbuild" || name == "Makefile" || name.ends_with(".mk"))
+                    && let Ok(t) = fs::read_to_string(&p) {
                         buf.push_str(&t);
                         buf.push('\n');
                     }
-                }
             }
         }
     }
@@ -324,13 +321,12 @@ pub fn cmd_build_guard(ctx: &Ctx, base: Option<&str>, head: &str) -> i32 {
     // 3. UAPI header hygiene (Android 17 bare u8/u16/u32/u64 check!)
     let mut uapi_hits = Vec::new();
     for f in &changed_files {
-        if f.contains("/uapi/") && f.ends_with(".h") {
-            if let Ok(txt) = fs::read_to_string(ctx.repo.join(f)) {
+        if f.contains("/uapi/") && f.ends_with(".h")
+            && let Ok(txt) = fs::read_to_string(ctx.repo.join(f)) {
                 for (lno, msg) in find_uapi_bare_types(&txt) {
                     uapi_hits.push(format!("{f}:L{lno}: {msg}"));
                 }
             }
-        }
     }
     if uapi_hits.is_empty() {
         println!("  [PASS] UAPI hygiene : 0 bare kernel types (u8/u16/u32/u64) in modified uapi/*.h");
@@ -351,14 +347,13 @@ pub fn cmd_build_guard(ctx: &Ctx, base: Option<&str>, head: &str) -> i32 {
             if let Ok(txt) = fs::read_to_string(ctx.repo.join(bp)) {
                 for ln in txt.lines() {
                     let t = ln.trim();
-                    if let Some(rest) = t.strip_prefix("name:") {
-                        if let Some(q1) = rest.find('"') {
+                    if let Some(rest) = t.strip_prefix("name:")
+                        && let Some(q1) = rest.find('"') {
                             let r2 = &rest[q1 + 1..];
                             if let Some(q2) = r2.find('"') {
                                 mod_names.insert(r2[..q2].to_string());
                             }
                         }
-                    }
                 }
             }
         }
@@ -409,13 +404,11 @@ pub fn cmd_build_guard(ctx: &Ctx, base: Option<&str>, head: &str) -> i32 {
             let p = ctx.repo.join(f);
             let Ok(meta) = fs::metadata(&p) else { continue };
             let mode = meta.permissions().mode();
-            if mode & 0o111 == 0 {
-                if let Ok(txt) = fs::read_to_string(&p) {
-                    if txt.starts_with("#!") {
+            if mode & 0o111 == 0
+                && let Ok(txt) = fs::read_to_string(&p)
+                    && txt.starts_with("#!") {
                         mode_hits.push(format!("{f}: starts with `#!` but missing +x (mode {:o})", mode & 0o777));
                     }
-                }
-            }
         }
     }
     #[cfg(unix)]

@@ -12,8 +12,8 @@ pub fn detect_clang_bin(ctx: &Ctx) -> String {
     let cfg = ctx.kernel_obj.join(".config");
     if let Ok(txt) = fs::read_to_string(&cfg) {
         for ln in txt.lines() {
-            if let Some(rest) = ln.strip_prefix("CONFIG_CC_VERSION_TEXT=") {
-                if let Some(idx) = rest.find("based on r") {
+            if let Some(rest) = ln.strip_prefix("CONFIG_CC_VERSION_TEXT=")
+                && let Some(idx) = rest.find("based on r") {
                     let rev: String = rest[idx + 9..]
                         .chars()
                         .take_while(|c| c.is_ascii_alphanumeric())
@@ -25,7 +25,6 @@ pub fn detect_clang_bin(ctx: &Ctx) -> String {
                         return cand.to_string_lossy().into_owned();
                     }
                 }
-            }
         }
     }
     let pre = ctx.ws_root.join("src/prebuilts/clang/host/linux-x86");
@@ -146,22 +145,20 @@ pub fn parse_ocmd_to_clang_args(
         }
         // When borrowing a sibling .o.cmd for a brand-new .c file, drop source-specific -DKBUILD_BASENAME / -DKBUILD_MODFILE?
         // Actually keeping KBUILD_MODNAME is critical; only swap the .c source argument!
-        if let Some(ov) = override_src {
-            if t.ends_with(".c") && !t.starts_with('-') {
+        if let Some(ov) = override_src
+            && t.ends_with(".c") && !t.starts_with('-') {
                 args.push(ov.to_string_lossy().into_owned());
                 replaced_src = true;
                 i += 1;
                 continue;
             }
-        }
         args.push(t.clone());
         i += 1;
     }
-    if let Some(ov) = override_src {
-        if !replaced_src {
+    if let Some(ov) = override_src
+        && !replaced_src {
             args.push(ov.to_string_lossy().into_owned());
         }
-    }
     for inc in extra_inc_dirs {
         args.push(format!("-I{}", inc.display()));
     }
@@ -368,6 +365,7 @@ struct PreflightJob {
 /// - Default: `-fsyntax-only` (+ auto-discovered new `-I` dirs + sibling-fallback for new `.c` + `build-guard`)
 /// - `--link`: compiles native ELF64 `.o` (`-c -fno-lto`) and verifies EVERY `STB_GLOBAL` `SHN_UNDEF`
 ///   against `Module.symvers`, sibling `.o`/`.ko`, and `System.map` -> catches 100% of MODPOST errors in ~15s!
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_preflight(
     ctx: &Ctx,
     base: Option<&str>,
@@ -387,11 +385,10 @@ pub fn cmd_preflight(
     }
 
     let mut guard_failed = false;
-    if run_guard && explicit_files.is_empty() {
-        if buildguard::cmd_build_guard(ctx, base, "HEAD") != 0 {
+    if run_guard && explicit_files.is_empty()
+        && buildguard::cmd_build_guard(ctx, base, "HEAD") != 0 {
             guard_failed = true;
         }
-    }
 
     let clang = detect_clang_bin(ctx);
     println!(

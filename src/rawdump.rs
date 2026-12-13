@@ -228,11 +228,9 @@ impl DumpSource {
                 if let Ok(out) = Command::new("adb")
                     .args(["-s", serial, "exec-out", &direct_cmd])
                     .output()
-                {
-                    if out.status.success() && out.stdout.len() == size as usize {
+                    && out.status.success() && out.stdout.len() == size as usize {
                         return Ok(out.stdout);
                     }
-                }
                 // 2. Fallback via `su -c "... | base64"` so PTY \n->\r\n translation NEVER corrupts binary data.
                 let b64_cmd = format!(
                     "su -c \"dd if={device_path} iflag=skip_bytes,count_bytes skip={offset} count={size} bs=65536 2>/dev/null | base64\""
@@ -784,7 +782,7 @@ impl PmsgRecord {
 
     pub fn format_line(&self) -> String {
         // UTC HH:MM:SS.mmm from unix sec
-        let sod = (self.sec % 86400) as u32;
+        let sod = self.sec % 86400;
         let hh = sod / 3600;
         let mm = (sod % 3600) / 60;
         let ss = sod % 60;
@@ -866,7 +864,9 @@ pub struct KgslEvent {
     pub detail: String,
 }
 
-pub fn decode_kgsl_eventlog(buf: &[u8]) -> (Vec<KgslEvent>, BTreeMap<u32, (u32, u32, i32)>) {
+pub type KgslCtxStats = BTreeMap<u32, (u32, u32, i32)>;
+
+pub fn decode_kgsl_eventlog(buf: &[u8]) -> (Vec<KgslEvent>, KgslCtxStats) {
     const MAGIC: u32 = 0xabba_abba;
     let mut events = Vec::new();
     let mut off = 0usize;
@@ -984,8 +984,8 @@ fn extract_ascii_runs(buf: &[u8], min_len: usize) -> Vec<String> {
         if b == b'\n' || b == b'\t' || (0x20..=0x7e).contains(&b) {
             cur.push(b);
         } else {
-            if cur.len() >= min_len {
-                if let Ok(s) = String::from_utf8(cur.clone()) {
+            if cur.len() >= min_len
+                && let Ok(s) = String::from_utf8(cur.clone()) {
                     for ln in s.lines() {
                         let t = ln.trim();
                         if t.len() >= min_len.min(6) {
@@ -993,12 +993,11 @@ fn extract_ascii_runs(buf: &[u8], min_len: usize) -> Vec<String> {
                         }
                     }
                 }
-            }
             cur.clear();
         }
     }
-    if cur.len() >= min_len {
-        if let Ok(s) = String::from_utf8(cur) {
+    if cur.len() >= min_len
+        && let Ok(s) = String::from_utf8(cur) {
             for ln in s.lines() {
                 let t = ln.trim();
                 if t.len() >= min_len.min(6) {
@@ -1006,7 +1005,6 @@ fn extract_ascii_runs(buf: &[u8], min_len: usize) -> Vec<String> {
                 }
             }
         }
-    }
     out
 }
 
@@ -1042,8 +1040,8 @@ fn find_matching_vmlinux(ctx: &Ctx, banner: Option<&str>, explicit: Option<&str>
     }
     if let Some(b) = banner {
         // Parse `Linux version <uts> (...)`
-        if let Some(rest) = b.split("Linux version ").nth(1) {
-            if let Some(uts) = rest.split_whitespace().next() {
+        if let Some(rest) = b.split("Linux version ").nth(1)
+            && let Some(uts) = rest.split_whitespace().next() {
                 let exact = ctx
                     .product_out
                     .join("obj/PACKAGING/kernel_modules_intermediates/lib/modules")
@@ -1053,7 +1051,6 @@ fn find_matching_vmlinux(ctx: &Ctx, banner: Option<&str>, explicit: Option<&str>
                     return Some(exact);
                 }
             }
-        }
     }
     let fallback = ctx.kernel_obj.join("vmlinux");
     if fallback.is_file() {
@@ -1077,11 +1074,10 @@ fn lookup_vmlinux_syms(ctx: &Ctx, vmlinux: &Path, wanted: &[&str]) -> HashMap<St
         let Some(addr_s) = it.next() else { continue };
         let Some(_kind) = it.next() else { continue };
         let Some(name) = it.next() else { continue };
-        if want_set.contains(name) {
-            if let Ok(a) = u64::from_str_radix(addr_s, 16) {
+        if want_set.contains(name)
+            && let Ok(a) = u64::from_str_radix(addr_s, 16) {
                 map.insert(name.to_string(), a);
             }
-        }
     }
     map
 }
@@ -1199,15 +1195,13 @@ pub fn probe_rawdump_summary_for_crash_log(ctx: &Ctx, serial: &str) -> bool {
     let mut found_fatal = false;
     if let Ok(rst) = src.read_section(&toc, "md_RST_STAT.BIN", Some(4))
         .or_else(|_| src.read_section(&toc, "MD_RST_STAT.BIN", Some(4)))
-    {
-        if rst.len() >= 4 {
+        && rst.len() >= 4 {
             let code = le_u32(&rst, 0);
             println!("  rst_stat : 0x{code:08x} [{}]", decode_rst_stat(code));
             if code != 0 {
                 found_fatal = true;
             }
         }
-    }
 
     if let Ok(hyp) = src.read_section(&toc, "md_HYP_DIAG.BIN", None) {
         let lines = extract_ascii_runs(&hyp, 8);
@@ -1341,12 +1335,11 @@ pub fn cmd_rawdump(ctx: &Ctx, opts: &RawDumpOpts) -> i32 {
     }
 
     let save_dir = opts.save_dir.as_ref().map(PathBuf::from);
-    if let Some(ref sd) = save_dir {
-        if let Err(e) = fs::create_dir_all(sd) {
+    if let Some(ref sd) = save_dir
+        && let Err(e) = fs::create_dir_all(sd) {
             eprintln!("!! could not create save dir `{}`: {e}", sd.display());
             return 1;
         }
-    }
     let mut summary_lines: Vec<String> = Vec::new();
     let tail_n = if opts.tail == 0 { 25 } else { opts.tail };
 
@@ -1354,14 +1347,12 @@ pub fn cmd_rawdump(ctx: &Ctx, opts: &RawDumpOpts) -> i32 {
     println!("\n[1/6] Gunyah EL2 Hypervisor & Hardware Reset Status (md_HYP_DIAG / md_RST_STAT / md_XBL_LOG):");
     if let Ok(rst) = src.read_section(&toc, "md_RST_STAT.BIN", Some(4))
         .or_else(|_| src.read_section(&toc, "MD_RST_STAT.BIN", Some(4)))
-    {
-        if rst.len() >= 4 {
+        && rst.len() >= 4 {
             let code = le_u32(&rst, 0);
             let s = format!("  rst_stat : 0x{code:08x} [{}]", decode_rst_stat(code));
             println!("{s}");
             summary_lines.push(s);
         }
-    }
     if let Ok(hyp) = src.read_section(&toc, "md_HYP_DIAG.BIN", None) {
         let lines = extract_ascii_runs(&hyp, 8);
         if let Some(ref sd) = save_dir {
@@ -1465,16 +1456,14 @@ pub fn cmd_rawdump(ctx: &Ctx, opts: &RawDumpOpts) -> i32 {
             if kernel_banner.is_none() && r.text.starts_with("Linux version ") {
                 kernel_banner = Some(r.text.clone());
             }
-            if boot_idx.is_none() {
-                if let Some(p) = r.text.find("mtdoops.boot_index=") {
+            if boot_idx.is_none()
+                && let Some(p) = r.text.find("mtdoops.boot_index=") {
                     boot_idx = r.text[p + 19..].split_whitespace().next().map(str::to_string);
                 }
-            }
-            if pureason.is_none() {
-                if let Some(p) = r.text.find("bootinfo.pureason=") {
+            if pureason.is_none()
+                && let Some(p) = r.text.find("bootinfo.pureason=") {
                     pureason = r.text[p + 18..].split_whitespace().next().map(str::to_string);
                 }
-            }
             let t = r.text.as_str();
             if t.contains("Kernel panic")
                 || t.contains("BUG:")
@@ -1591,8 +1580,8 @@ pub fn cmd_rawdump(ctx: &Ctx, opts: &RawDumpOpts) -> i32 {
         );
     }
 
-    if let Ok(wd) = src.read_section(&toc, "md_KWDOGDATA.BIN", Some(128)) {
-        if wd.len() >= 0x30 {
+    if let Ok(wd) = src.read_section(&toc, "md_KWDOGDATA.BIN", Some(128))
+        && wd.len() >= 0x30 {
             let bark_ms = le_u32(&wd, 0x18);
             let bite_ms = le_u32(&wd, 0x1c);
             let last_pet_ns = le_u64(&wd, 0x28);
@@ -1604,7 +1593,6 @@ pub fn cmd_rawdump(ctx: &Ctx, opts: &RawDumpOpts) -> i32 {
                 last_klog_ns as f64 / 1e9
             );
         }
-    }
 
     // Parse module base map from md_KMODULES.BIN + symbolize md_dump_vms4.BIN
     let mut mod_bases: Vec<(u64, String)> = Vec::new();
@@ -1613,13 +1601,11 @@ pub fn cmd_rawdump(ctx: &Ctx, opts: &RawDumpOpts) -> i32 {
         for ln in txt.lines() {
             if let Some(rest) = ln.strip_prefix("name: ") {
                 let mut parts = rest.split(", base: ");
-                if let (Some(name), Some(after)) = (parts.next(), parts.next()) {
-                    if let Some(hex_s) = after.split(',').next() {
-                        if let Ok(base) = u64::from_str_radix(hex_s.trim(), 16) {
+                if let (Some(name), Some(after)) = (parts.next(), parts.next())
+                    && let Some(hex_s) = after.split(',').next()
+                        && let Ok(base) = u64::from_str_radix(hex_s.trim(), 16) {
                             mod_bases.push((base, name.trim().to_string()));
                         }
-                    }
-                }
             }
         }
         mod_bases.sort_by_key(|(b, _)| *b);
@@ -1652,11 +1638,10 @@ pub fn cmd_rawdump(ctx: &Ctx, opts: &RawDumpOpts) -> i32 {
                     let v = le_u64(&vms, o);
                     if v >= mod_lo && v <= ktext_hi {
                         addrs.push(v);
-                        if v >= ktext_lo {
-                            if let Some(sl) = kaslr_slide {
+                        if v >= ktext_lo
+                            && let Some(sl) = kaslr_slide {
                                 kern_unslid.insert(v.wrapping_sub(sl));
                             }
-                        }
                     }
                     o += 8;
                 }

@@ -95,9 +95,9 @@ fn diff_touched_funcs(diff: &str) -> HashMap<String, BTreeSet<String>> {
     for ln in diff.lines() {
         if let Some(p) = ln.strip_prefix("+++ b/") {
             cur = Some(p.trim().to_string());
-        } else if ln.starts_with("@@ ") {
-            if let Some(ref f) = cur {
-                if let Some(idx) = ln.rfind("@@") {
+        } else if ln.starts_with("@@ ")
+            && let Some(ref f) = cur
+                && let Some(idx) = ln.rfind("@@") {
                     let tail = ln[idx + 2..].trim();
                     if !tail.is_empty() && tail.contains('(') {
                         // Extract just function name
@@ -115,8 +115,6 @@ fn diff_touched_funcs(diff: &str) -> HashMap<String, BTreeSet<String>> {
                         }
                     }
                 }
-            }
-        }
     }
     map
 }
@@ -308,13 +306,12 @@ fn check_dt_strings(ctx: &Ctx, base: &str, head: &str) -> Vec<String> {
                     per_file_old.entry(f.clone()).or_default().insert(s);
                 }
             }
-        } else if let Some(r) = ln.strip_prefix('+') {
-            if !ln.starts_with("+++") {
+        } else if let Some(r) = ln.strip_prefix('+')
+            && !ln.starts_with("+++") {
                 for s in extract_quoted_dt_strings(r) {
                     per_file_new.entry(f.clone()).or_default().insert(s);
                 }
             }
-        }
     }
 
     // Focus on strings that CHANGED (old removed, new added in the same built driver file)
@@ -350,7 +347,7 @@ fn check_dt_strings(ctx: &Ctx, base: &str, head: &str) -> Vec<String> {
         let pat2 = format!(r"\b({})\s*[=;]", escaped.join("|"));
         let (_, out2) = rg(&ctx.devicetrees, &["-o", "--no-filename", &pat2]);
         for ln in out2.lines() {
-            let trimmed = ln.trim().trim_end_matches(|c| c == '=' || c == ';' || c == ' ');
+            let trimmed = ln.trim().trim_end_matches(['=', ';', ' ']);
             in_dt.insert(trimmed.to_string());
         }
     }
@@ -561,11 +558,10 @@ pub fn run_boot_risk(
             continue;
         }
         // Only highlight files that DIVERGE from upstream target (or all if no `to`)
-        if let Some(ref set) = diff_vs_up {
-            if !set.contains(f) {
+        if let Some(ref set) = diff_vs_up
+            && !set.contains(f) {
                 continue;
             }
-        }
         if let Some((tier, _)) = boot_tier(f) {
             let is_cc = cc_files.contains(f);
             let fns = funcs_map
@@ -682,13 +678,11 @@ fn find_latest_build_log(ws_root: &Path) -> Option<PathBuf> {
     for ent in rd.flatten() {
         let p = ent.path();
         let name = ent.file_name().to_string_lossy().into_owned();
-        if name.starts_with("build-onyx-") && name.ends_with(".log") {
-            if let Ok(mtime) = ent.metadata().and_then(|m| m.modified()) {
-                if best.as_ref().is_none_or(|(bt, _)| mtime > *bt) {
+        if name.starts_with("build-onyx-") && name.ends_with(".log")
+            && let Ok(mtime) = ent.metadata().and_then(|m| m.modified())
+                && best.as_ref().is_none_or(|(bt, _)| mtime > *bt) {
                     best = Some((mtime, p));
                 }
-            }
-        }
     }
     best.map(|(_, p)| p)
 }
@@ -1455,13 +1449,12 @@ pub fn parse_mtdoops_slots(data: &[u8], slot_size: usize) -> Vec<MtdoopsSlotSumm
                     boot_index = rest.split(|c: char| !c.is_ascii_digit()).next().filter(|s| !s.is_empty()).map(|s| s.to_string());
                 }
             }
-            if pureason.is_none() {
-                if let Some(pos) = ln.find("bootinfo.pureason=") {
+            if pureason.is_none()
+                && let Some(pos) = ln.find("bootinfo.pureason=") {
                     let rest = &ln[pos + "bootinfo.pureason=".len()..];
                     pureason = rest.split_whitespace().next().map(|s| s.to_string());
                 }
-            }
-            if ln.contains("Kernel panic")
+            if (ln.contains("Kernel panic")
                 || ln.contains("Unable to handle kernel")
                 || ln.contains("Internal error:")
                 || ln.contains("BUG:")
@@ -1472,12 +1465,10 @@ pub fn parse_mtdoops_slots(data: &[u8], slot_size: usize) -> Vec<MtdoopsSlotSumm
                 || ln.contains("WARNING: CPU:")
                 || ln.contains("reboot: Restarting")
                 || ln.contains("reboot: Power down")
-                || ln.contains("SysRq :")
-            {
-                if critical_hits.len() < 8 {
+                || ln.contains("SysRq :"))
+                && critical_hits.len() < 8 {
                     critical_hits.push(truncate_str(ln, 115).to_string());
                 }
-            }
         }
         let tail_start = lines.len().saturating_sub(4);
         let tail_lines = lines[tail_start..]
@@ -1518,19 +1509,18 @@ pub fn parse_blackbox_slot_header(raw: &str) -> Option<(Option<String>, Option<u
                 }
             }
         }
-        if reason.is_none() {
-            if let Some(pos) = t.find("BootReason:") {
+        if reason.is_none()
+            && let Some(pos) = t.find("BootReason:") {
                 let v = t[pos + "BootReason:".len()..].trim();
                 let tok = v.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("");
                 if let Ok(n) = tok.parse::<u32>() {
                     reason = Some(n);
                 }
             }
-        }
-        if pureason.is_none() {
-            if let Some(pos) = t.find("pureason") {
+        if pureason.is_none()
+            && let Some(pos) = t.find("pureason") {
                 let after = t[pos + "pureason".len()..]
-                    .trim_start_matches(|c: char| c == ' ' || c == '=' || c == ':');
+                    .trim_start_matches([' ', '=', ':']);
                 let tok = after
                     .split(|c: char| !c.is_ascii_hexdigit() && c != 'x' && c != 'X')
                     .next()
@@ -1543,7 +1533,6 @@ pub fn parse_blackbox_slot_header(raw: &str) -> Option<(Option<String>, Option<u
                     });
                 }
             }
-        }
     }
     if boot_idx.is_none() && reason.is_none() && pureason.is_none() {
         None
@@ -1743,11 +1732,10 @@ echo '@@SEC:END@@'
                     }
                     println!("     [!] {c}");
                 }
-                if s.critical_hits.is_empty() {
-                    if let Some(last) = s.tail_lines.last() {
+                if s.critical_hits.is_empty()
+                    && let Some(last) = s.tail_lines.last() {
                         println!("     tail: {last}");
                     }
-                }
             }
         }
     }

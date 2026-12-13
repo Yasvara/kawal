@@ -132,13 +132,11 @@ pub fn check_reserved_memory_overlaps(dts: &str) -> (usize, Vec<String>) {
             }
         } else if ln.starts_with("};") || ln == "}" {
             if in_res_mem && cur_depth == res_depth + 1 {
-                if !cur_disabled {
-                    if let Some((start, size)) = cur_reg {
-                        if size > 0 {
+                if !cur_disabled
+                    && let Some((start, size)) = cur_reg
+                        && size > 0 {
                             regions.push((start, start.saturating_add(size), cur_node.clone()));
                         }
-                    }
-                }
                 cur_node.clear();
                 cur_reg = None;
             } else if in_res_mem && cur_depth == res_depth {
@@ -222,11 +220,10 @@ pub fn check_regulator_bounds(dts: &str) -> (usize, Vec<String>) {
                     cur.phandle = Some(v);
                 }
             } else if let Some(rest) = ln.strip_prefix("regulator-name =") {
-                if let Some(q1) = rest.find('"') {
-                    if let Some(q2) = rest[q1 + 1..].find('"') {
+                if let Some(q1) = rest.find('"')
+                    && let Some(q2) = rest[q1 + 1..].find('"') {
                         cur.reg_name = Some(rest[q1 + 1..q1 + 1 + q2].to_string());
                     }
-                }
             } else if let Some(rest) = ln.strip_prefix("regulator-min-microvolt =") {
                 if let Some(&v) = parse_u32_cells(rest).first() {
                     cur.min_uv = Some(v);

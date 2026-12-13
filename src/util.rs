@@ -232,11 +232,10 @@ pub fn run_cmd_env(
         Ok(c) => c,
         Err(e) => return (-1, String::new(), format!("failed to spawn {prog}: {e}")),
     };
-    if let Some(data) = stdin_data {
-        if let Some(mut stdin) = child.stdin.take() {
+    if let Some(data) = stdin_data
+        && let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(data);
         }
-    }
     match child.wait_with_output() {
         Ok(out) => (
             out.status.code().unwrap_or(-1),
@@ -331,13 +330,11 @@ pub fn is_built_file(ctx: &Ctx, path: &str) -> bool {
                     let bn = ent.file_name().to_string_lossy().into_owned();
                     if bn.starts_with("build_") && bn.ends_with(".c") {
                         let ustem = bn.trim_end_matches(".c");
-                        if ctx.kernel_obj.join(dir).join(format!("{ustem}.o")).is_file() {
-                            if let Ok(txt) = fs::read_to_string(ent.path()) {
-                                if txt.contains(&needle) {
+                        if ctx.kernel_obj.join(dir).join(format!("{ustem}.o")).is_file()
+                            && let Ok(txt) = fs::read_to_string(ent.path())
+                                && txt.contains(&needle) {
                                     return true;
                                 }
-                            }
-                        }
                     }
                 }
             }
@@ -721,11 +718,9 @@ pub fn related_files(ctx: &Ctx, path: &str) -> Vec<String> {
                         && ((!dir.is_empty() && c.starts_with(&format!("{dir}/")))
                             || (stem_prefix.len() >= 3 && c.contains(stem_prefix))
                             || (dir_last.len() >= 3 && c.contains(dir_last)))
-                    {
-                        if c != path {
+                        && c != path {
                             rel.insert(c);
                         }
-                    }
                 }
             }
         }
@@ -733,8 +728,8 @@ pub fn related_files(ctx: &Ctx, path: &str) -> Vec<String> {
     // Sibling files sharing prefix (e.g. tsens.c -> tsens.h, tsens-v2.c)
     if !dir.is_empty() {
         let prefix = stem.split(['-', '_']).next().unwrap_or("");
-        if prefix.len() >= 3 {
-            if let Ok(rd) = fs::read_dir(ctx.repo.join(&dir)) {
+        if prefix.len() >= 3
+            && let Ok(rd) = fs::read_dir(ctx.repo.join(&dir)) {
                 for ent in rd.flatten() {
                     let fname = ent.file_name().to_string_lossy().into_owned();
                     if (fname.ends_with(".c") || fname.ends_with(".h")) && fname.starts_with(prefix) {
@@ -745,7 +740,6 @@ pub fn related_files(ctx: &Ctx, path: &str) -> Vec<String> {
                     }
                 }
             }
-        }
     }
     rel.into_iter().collect()
 }
@@ -849,11 +843,10 @@ pub fn parse_batched_name_only(out: &str) -> BTreeMap<String, Vec<String>> {
     for ln in out.lines() {
         if let Some(rest) = ln.strip_prefix("@@@") {
             cur_hdr = Some(rest.to_string());
-        } else if !ln.trim().is_empty() {
-            if let Some(ref hdr) = cur_hdr {
+        } else if !ln.trim().is_empty()
+            && let Some(ref hdr) = cur_hdr {
                 map.entry(ln.trim().to_string()).or_default().push(hdr.clone());
             }
-        }
     }
     map
 }

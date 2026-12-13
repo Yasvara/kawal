@@ -454,9 +454,9 @@ fn parse_ps_and_maps(ps_text: &str, maps_text: &str) -> HashMap<u32, ProcInfo> {
     let mut cur_pid: Option<u32> = None;
     for ln in maps_text.lines() {
         if let Some(rest) = ln.strip_prefix("@@PID:") {
-            if let Some(inner) = rest.strip_suffix("@@") {
-                if let Some((pid_s, exe)) = inner.split_once(':') {
-                    if let Ok(pid) = pid_s.parse::<u32>() {
+            if let Some(inner) = rest.strip_suffix("@@")
+                && let Some((pid_s, exe)) = inner.split_once(':')
+                    && let Ok(pid) = pid_s.parse::<u32>() {
                         cur_pid = Some(pid);
                         let ent = procs.entry(pid).or_insert_with(|| ProcInfo {
                             uid: 0,
@@ -468,15 +468,12 @@ fn parse_ps_and_maps(ps_text: &str, maps_text: &str) -> HashMap<u32, ProcInfo> {
                         });
                         ent.exe = exe.to_string();
                     }
-                }
-            }
         } else if let Some(pid) = cur_pid {
             let p = ln.trim();
-            if p.starts_with('/') && p.ends_with(".so") {
-                if let Some(ent) = procs.get_mut(&pid) {
+            if p.starts_with('/') && p.ends_with(".so")
+                && let Some(ent) = procs.get_mut(&pid) {
                     ent.maps.push(p.to_string());
                 }
-            }
         }
     }
     procs
@@ -490,14 +487,13 @@ fn classify_proc_origin(proc_info: Option<&ProcInfo>, prop_root: &Path) -> Emitt
         return EmitterOrigin::App;
     }
     let exe = p.exe.as_str();
-    if let Some(rel) = exe.strip_prefix('/') {
-        if prop_root.join(rel).is_file() {
+    if let Some(rel) = exe.strip_prefix('/')
+        && prop_root.join(rel).is_file() {
             if rel.starts_with("odm/") {
                 return EmitterOrigin::PrebuiltOdm;
             }
             return EmitterOrigin::PrebuiltVendor;
         }
-    }
     if exe.starts_with("/odm/") {
         return EmitterOrigin::PrebuiltOdm;
     }
@@ -666,11 +662,10 @@ fn attribute_tag_to_elf<'a>(
     }
 
     // If best had neither tag nor msg match, fall back cleanly to the process exe profile if available
-    if best_conf == "EXE" {
-        if let Some(exe_prof) = profiles.get(&p.exe) {
+    if best_conf == "EXE"
+        && let Some(exe_prof) = profiles.get(&p.exe) {
             return (Some(exe_prof), "EXE");
         }
-    }
     (best_prof, best_conf)
 }
 
@@ -1028,15 +1023,14 @@ pub fn cmd_log_noise(ctx: &Ctx, opts: &LogNoiseOpts) -> i32 {
 
         // Upgrade origin if exact emitting `.so` is a prebuilt proprietary blob (e.g. odm/lib64/libdither.so
         // loaded inside a /vendor/bin/hw/... service!)
-        if let Some(ep) = elf_prof {
-            if ep.is_proprietary {
+        if let Some(ep) = elf_prof
+            && ep.is_proprietary {
                 origin = if ep.rel_path.starts_with("odm/") {
                     EmitterOrigin::PrebuiltOdm
                 } else {
                     EmitterOrigin::PrebuiltVendor
                 };
             }
-        }
 
         let (action, reason, suggestion) = decide_silence_plan(
             &tag,
@@ -1127,7 +1121,7 @@ pub fn cmd_log_noise(ctx: &Ctx, opts: &LogNoiseOpts) -> i32 {
         }
     }
     let mut blob_list: Vec<BlobWorkItem> = blob_map.into_values().collect();
-    blob_list.sort_by(|a, b| b.total_hits.cmp(&a.total_hits));
+    blob_list.sort_by_key(|b| std::cmp::Reverse(b.total_hits));
 
     if opts.json {
         println!("{{");
@@ -1159,7 +1153,7 @@ pub fn cmd_log_noise(ctx: &Ctx, opts: &LogNoiseOpts) -> i32 {
                 json_escape(&r.reason),
                 json_escape(&r.suggestion),
                 json_escape(&r.static_anchor),
-                json_escape(&truncate_str(&r.top_raw_msg, 100)),
+                json_escape(truncate_str(&r.top_raw_msg, 100)),
             );
         }
         println!("  ]");
@@ -1196,8 +1190,8 @@ pub fn cmd_log_noise(ctx: &Ctx, opts: &LogNoiseOpts) -> i32 {
         println!("  clean: no log tags met threshold (min_hits={}) in scanned window", opts.min_hits);
     } else {
         println!(
-            "  {:>5} {:>6} {:<9} {:<9} {:<24} {:<10} {}",
-            "HITS", "/MIN", "LEVELS", "ORIGIN", "TAG", "ACTION", "ATTRIBUTED BINARY / REASON"
+            "  {:>5} {:>6} {:<9} {:<9} {:<24} {:<10} ATTRIBUTED BINARY / REASON",
+            "HITS", "/MIN", "LEVELS", "ORIGIN", "TAG", "ACTION"
         );
         for r in records.iter().take(40) {
             let lvls: String = r
@@ -1209,7 +1203,7 @@ pub fn cmd_log_noise(ctx: &Ctx, opts: &LogNoiseOpts) -> i32 {
             let target = r
                 .attributed_elf
                 .as_deref()
-                .unwrap_or_else(|| if !r.exe.is_empty() { r.exe.as_str() } else { r.proc_name.as_str() });
+                .unwrap_or(if !r.exe.is_empty() { r.exe.as_str() } else { r.proc_name.as_str() });
             println!(
                 "  {:>5} {:>6.1} {:<9} {:<9} {:<24} {:<10} {} [{}] ({})",
                 r.total_hits,

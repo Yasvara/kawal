@@ -67,6 +67,7 @@ struct HunkSymCheck {
     present: Vec<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_hunk_symbols(
     ctx: &Ctx,
     path: &str,
@@ -573,11 +574,10 @@ fn explain_one_file(
             if dlines.len() > 55 {
                 let _ = writeln!(out, "    ... (+{} more lines)", dlines.len() - 55);
             }
-        } else if let Some(code) = status_code {
-            if code != "UU" {
+        } else if let Some(code) = status_code
+            && code != "UU" {
                 let _ = writeln!(out, "  TREE CONFLICT ({code}): check deleted/added side (`git show :1/:2/:3:{path}`)");
             }
-        }
     }
 
     // 4. Conflict hunks + symbol check
@@ -630,8 +630,8 @@ fn explain_one_file(
                 if show_hunks {
                     let c_start = h.start_1b.saturating_sub(3);
                     let c_end = (h.end_1b + 2).min(lines.len());
-                    for k in c_start..c_end {
-                        let _ = writeln!(out, "      {:5}| {}", k + 1, lines[k]);
+                    for (k, line) in lines.iter().enumerate().take(c_end).skip(c_start) {
+                        let _ = writeln!(out, "      {:5}| {line}", k + 1);
                     }
                 }
             }
