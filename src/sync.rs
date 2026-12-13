@@ -23,6 +23,10 @@ pub(crate) fn is_full_hex_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+pub(crate) fn should_use_ref_cache(remote_ref: &str) -> bool {
+    remote_ref.starts_with("refs/tags/")
+}
+
 pub(crate) fn sanitize_ref_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -171,15 +175,6 @@ pub(crate) fn fetch_rev_safe(
     let local_ref = format!("refs/kawal/upstream/{sanitized}");
     let local_commit_spec = format!("{local_ref}^{{commit}}");
 
-    let (rc_cached, out_cached, _) =
-        git_nolazy(dir, &["rev-parse", "--verify", "--quiet", &local_commit_spec]);
-    if rc_cached == 0 {
-        let sha = out_cached.trim();
-        if is_full_hex_sha(sha) {
-            return Ok(sha.to_string());
-        }
-    }
-
     let remote_ref = if target.starts_with("refs/") {
         target.to_string()
     } else if target.starts_with("android-") {
@@ -187,6 +182,18 @@ pub(crate) fn fetch_rev_safe(
     } else {
         format!("refs/heads/{target}")
     };
+
+    // Only short-circuit from local cache for immutable tag refs; mutable branch refs must always fetch.
+    if should_use_ref_cache(&remote_ref) {
+        let (rc_cached, out_cached, _) =
+            git_nolazy(dir, &["rev-parse", "--verify", "--quiet", &local_commit_spec]);
+        if rc_cached == 0 {
+            let sha = out_cached.trim();
+            if is_full_hex_sha(sha) {
+                return Ok(sha.to_string());
+            }
+        }
+    }
     let refspec = format!("+{remote_ref}:{local_ref}");
 
     // Prefer negotiation tip (`old_rev` -> `HEAD`) with `--filter=blob:none` (no shallow cutoff!)
@@ -882,7 +889,7 @@ fn fetch_aosp_xml_inner(ws_root: &Path, tag: &str, dest: &Path) -> Result<usize,
                 "--max-time",
                 "60",
                 "-A",
-                "kawal/0.7",
+                concat!("kawal/", env!("CARGO_PKG_VERSION")),
                 &url,
             ],
             ws_root,
@@ -2668,5 +2675,48 @@ mod tests {
     fn test_sanitize_ref_component() {
         assert_eq!(sanitize_ref_component("android-17.0.0_r2"), "android-17.0.0_r2");
         assert_eq!(sanitize_ref_component("refs/tags/android-17.0.0_r2"), "refs_tags_android-17.0.0_r2");
+    }
+
+    #[test]
+    fn test_fetch_rev_safe_branch_not_cached_stale() {
+        assert!(should_use_ref_cache("refs/tags/android-17.0.0_r2"));
+        assert!(!should_use_ref_cache("refs/heads/android17-qpr2-release"));
+        assert!(!should_use_ref_cache("android17-qpr2-release"));
+
+        let base = std::env::temp_dir().join(format!("kawal_branch_cache_{}", std::process::id()));
+        let up = base.join("upstream");
+        let loc = base.join("local");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&up).expect("mkdir up");
+        fs::create_dir_all(&loc).expect("mkdir loc");
+
+        let init_repo = |dir: &Path| {
+            assert_eq!(run_cmd("git", &["init", "-q", "-b", "main"], dir, None).0, 0);
+            let _ = run_cmd("git", &["config", "user.email", "t@t"], dir, None);
+            let _ = run_cmd("git", &["config", "user.name", "t"], dir, None);
+        };
+        init_repo(&up);
+        init_repo(&loc);
+
+        fs::write(up.join("f.txt"), "v1\n").expect("write v1");
+        assert_eq!(run_cmd("git", &["add", "f.txt"], &up, None).0, 0);
+        assert_eq!(run_cmd("git", &["commit", "-q", "--no-gpg-sign", "-m", "v1"], &up, None).0, 0);
+        let sha1 = run_cmd("git", &["rev-parse", "HEAD"], &up, None).1.trim().to_string();
+
+        let up_url = up.to_string_lossy().into_owned();
+        let got1 = fetch_rev_safe(&loc, &up_url, "", "refs/heads/main").expect("fetch v1");
+        assert_eq!(got1, sha1);
+
+        // Advance upstream mutable branch and re-fetch: must NOT return stale sha1!
+        fs::write(up.join("f.txt"), "v2\n").expect("write v2");
+        assert_eq!(run_cmd("git", &["add", "f.txt"], &up, None).0, 0);
+        assert_eq!(run_cmd("git", &["commit", "-q", "--no-gpg-sign", "-m", "v2"], &up, None).0, 0);
+        let sha2 = run_cmd("git", &["rev-parse", "HEAD"], &up, None).1.trim().to_string();
+        assert_ne!(sha1, sha2);
+
+        let got2 = fetch_rev_safe(&loc, &up_url, "", "refs/heads/main").expect("fetch v2");
+        assert_eq!(got2, sha2);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

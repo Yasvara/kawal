@@ -321,6 +321,7 @@ pub fn cmd_sync_merge(
 
     let mut p0_repos = 0usize;
     let mut all_p0_int: Vec<(String, String)> = Vec::new();
+    let mut all_p0_state: Vec<(String, String)> = Vec::new();
     let mut all_p1_yas: Vec<(String, String)> = Vec::new();
     let mut all_p1_abi: Vec<(String, String)> = Vec::new();
     let mut all_p1_sig: Vec<(String, String)> = Vec::new();
@@ -336,6 +337,9 @@ pub fn cmd_sync_merge(
         }
         for x in &r.p0_integrity {
             all_p0_int.push((repo.to_string(), x.clone()));
+        }
+        for x in &r.p0_repo_state {
+            all_p0_state.push((repo.to_string(), x.clone()));
         }
         for x in &r.p1_yasvara {
             all_p1_yas.push((repo.to_string(), x.clone()));
@@ -450,8 +454,9 @@ pub fn cmd_sync_merge(
         println!("7-GATE PRE-MERGE RISK & QPR2 PURE-PERFORMANCE RADAR");
         println!("==========================================================================================");
         println!(
-            "  Gate 1 [P0-INTEGRITY-RISK]: {:<4} ({p0_repos} P0 repo(s)) | Gate 2 [P1-YASVARA-RISK]: {:<4} | Gate 3 [P1-SIG-DRIFT]: {}",
+            "  Gate 1 [P0-INTEGRITY-RISK]: {:<4} ({p0_repos} P0 repo(s)) | Gate 6 [P0-STATE]: {:<4} | Gate 2 [P1-YASVARA-RISK]: {:<4} | Gate 3 [P1-SIG-DRIFT]: {}",
             all_p0_int.len(),
+            all_p0_state.len(),
             all_p1_yas.len(),
             all_p1_sig.len()
         );
@@ -471,6 +476,12 @@ pub fn cmd_sync_merge(
         if !all_p0_int.is_empty() {
             println!("\n  [P0-INTEGRITY-RISK] ({}):", all_p0_int.len());
             for (r, h) in &all_p0_int {
+                println!("    {r}: {h}");
+            }
+        }
+        if !all_p0_state.is_empty() {
+            println!("\n  [P0-STATE] ({}):", all_p0_state.len());
+            for (r, h) in &all_p0_state {
                 println!("    {r}: {h}");
             }
         }
@@ -1261,7 +1272,10 @@ pub fn cmd_push(ctx: &Ctx, apply: bool, filter: Option<&str>, show_all: bool) ->
         .collect();
     let no_rem: Vec<&PushRow> = rows.iter().filter(|r| r.remote_name.is_none()).collect();
     let synced_cnt = rows.iter().filter(|r| r.status == "SYNCED").count();
-    let untracked_manifest = rows.iter().filter(|r| !r.in_yasvara_xml && r.branch == "yasvara-17.0").count();
+    let untracked_manifest = rows
+        .iter()
+        .filter(|r| !r.in_yasvara_xml && r.branch.starts_with("yasvara-17."))
+        .count();
 
     println!("==========================================================================================");
     println!(
@@ -1308,7 +1322,7 @@ pub fn cmd_push(ctx: &Ctx, apply: bool, filter: Option<&str>, show_all: bool) ->
 
     if !no_rem.is_empty() && (show_all || !apply) {
         println!(
-            "\n[2] Local yasvara-17.0 repos without a Yasvara GitHub remote ({}):",
+            "\n[2] Local yasvara-17.* repos without a Yasvara GitHub remote ({}):",
             no_rem.len()
         );
         let lim = if show_all { no_rem.len() } else { 20 };

@@ -414,8 +414,38 @@ pub fn check_system_server_boot_order(src: &str) -> Vec<String> {
     ];
 
     if let Some(ams_idx) = ams_line {
+        // Strip comments and ignore `import` / `package` lines when locating boot call sites.
+        let mut code_lines: Vec<(usize, String)> = Vec::with_capacity(lines.len());
+        let mut in_blk = false;
+        for (idx, raw) in lines.iter().enumerate() {
+            let mut s = *raw;
+            if in_blk {
+                if let Some(end) = s.find("*/") {
+                    s = &s[end + 2..];
+                    in_blk = false;
+                } else {
+                    continue;
+                }
+            }
+            if let Some(st) = s.find("/*")
+                && !s[st + 2..].contains("*/")
+            {
+                in_blk = true;
+            }
+            let code = strip_c_comments(s).trim();
+            if code.is_empty()
+                || code.starts_with("import ")
+                || code.starts_with("package ")
+                || code.starts_with('*')
+            {
+                continue;
+            }
+            code_lines.push((idx, code.to_string()));
+        }
+
         for (needle, label) in must_precede_ams {
-            if let Some(found_idx) = lines.iter().position(|l| l.contains(needle)) {
+            if let Some((found_idx, _)) = code_lines.iter().find(|(_, code)| code.contains(needle)) {
+                let found_idx = *found_idx;
                 if found_idx < bs || found_idx >= boot_end {
                     hits.push(format!(
                         "[P0-INTEGRITY-RISK] SystemServer.java:L{}: `{label}` moved OUTSIDE startBootstrapServices()!",
@@ -1082,11 +1112,117 @@ pub fn scan_selinux_contexts(path: &str, content: &str) -> Vec<String> {
 
 // ====================================================== 8. Gate 5 Checks (onyx SM8735 Vendor ABI Bridge)
 
+fn snake_to_camel(flag: &str) -> String {
+    let mut out = String::with_capacity(flag.len());
+    let mut upper_next = false;
+    for ch in flag.chars() {
+        if ch == '_' {
+            upper_next = true;
+        } else if upper_next {
+            out.push(ch.to_ascii_uppercase());
+            upper_next = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Extract `.aconfig` flags removed (and not re-added in the same `.aconfig` file) from a unified diff.
+pub fn extract_deleted_aconfig_flags(diff_text: &str) -> BTreeMap<String, BTreeSet<String>> {
+    let mut cur_aconfig: Option<String> = None;
+    let mut rem_flags: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut add_flags: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+    for ln in diff_text.lines() {
+        if let Some(p) = ln.strip_prefix("+++ b/") {
+            let f = p.trim();
+            cur_aconfig = if f.ends_with(".aconfig") { Some(f.to_string()) } else { None };
+            continue;
+        }
+        let Some(ref ac) = cur_aconfig else { continue };
+        if let Some(rest) = ln.strip_prefix('-') {
+            if !ln.starts_with("---")
+                && let Some(val) = rest.trim().strip_prefix("name:").and_then(extract_first_quoted)
+            {
+                rem_flags.entry(ac.clone()).or_default().insert(val);
+            }
+        } else if let Some(rest) = ln.strip_prefix('+')
+            && !ln.starts_with("+++")
+            && let Some(val) = rest.trim().strip_prefix("name:").and_then(extract_first_quoted)
+        {
+            add_flags.entry(ac.clone()).or_default().insert(val);
+        }
+    }
+
+    let mut deleted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (ac, removed) in rem_flags {
+        let added = add_flags.get(&ac);
+        for flag in removed {
+            if !added.is_some_and(|s| s.contains(&flag)) {
+                deleted.entry(ac.clone()).or_default().insert(flag);
+            }
+        }
+    }
+    deleted
+}
+
+/// Scan `candidate_files` under `repo_dir` to find which deleted `.aconfig` flags are actively
+/// referenced by Yasvara code (via raw snake_case, Java camelCase `Flags.<camel>`, or `FLAG_<UPPER>`).
+pub fn find_referenced_aconfig_flags(
+    deleted_by_file: &BTreeMap<String, BTreeSet<String>>,
+    repo_dir: &Path,
+    candidate_files: &HashSet<String>,
+) -> HashSet<String> {
+    let mut referenced = HashSet::new();
+    if deleted_by_file.is_empty() || candidate_files.is_empty() {
+        return referenced;
+    }
+
+    let all_flags: Vec<(String, String, String)> = deleted_by_file
+        .values()
+        .flatten()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|f| {
+            let camel = snake_to_camel(f);
+            let upper = format!("FLAG_{}", f.to_ascii_uppercase());
+            (f.clone(), camel, upper)
+        })
+        .collect();
+    if all_flags.is_empty() {
+        return referenced;
+    }
+
+    for rel in candidate_files {
+        if !is_code_source_path(rel) || is_test_or_doc_path(rel) {
+            continue;
+        }
+        let Ok(txt) = fs::read_to_string(repo_dir.join(rel)) else { continue };
+        for (raw, camel, upper) in &all_flags {
+            if referenced.contains(raw) {
+                continue;
+            }
+            if word_in_text(&txt, raw)
+                || (camel != raw && word_in_text(&txt, camel))
+                || word_in_text(&txt, upper)
+            {
+                referenced.insert(raw.clone());
+            }
+        }
+        if referenced.len() == all_flags.len() {
+            break;
+        }
+    }
+    referenced
+}
+
 pub fn scan_onyx_abi_risk(
     repo_name: &str,
     changed_files: &[String],
     diff_text: &str,
     yasvara_aconfig_refs: &HashSet<String>,
+    is_yasvara_tracked: bool,
 ) -> Vec<String> {
     let mut hits = Vec::new();
     let rk = repo_kind(repo_name);
@@ -1147,42 +1283,23 @@ pub fn scan_onyx_abi_risk(
         }
     }
 
-    // `.aconfig` flag deletions / renames across ANY repo
-    let mut cur_aconfig: Option<String> = None;
-    let mut rem_flags: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut add_flags: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for ln in diff_text.lines() {
-        if let Some(p) = ln.strip_prefix("+++ b/") {
-            let f = p.trim();
-            cur_aconfig = if f.ends_with(".aconfig") { Some(f.to_string()) } else { None };
-            continue;
-        }
-        let Some(ref ac) = cur_aconfig else { continue };
-        if let Some(rest) = ln.strip_prefix('-') {
-            if !ln.starts_with("---")
-                && let Some(val) = rest.trim().strip_prefix("name:").and_then(extract_first_quoted) {
-                    rem_flags.entry(ac.clone()).or_default().insert(val);
-                }
-        } else if let Some(rest) = ln.strip_prefix('+')
-            && !ln.starts_with("+++")
-                && let Some(val) = rest.trim().strip_prefix("name:").and_then(extract_first_quoted) {
-                    add_flags.entry(ac.clone()).or_default().insert(val);
-                }
-    }
-    for (ac, removed) in rem_flags {
-        let added = add_flags.get(&ac);
+    // `.aconfig` flag deletions / renames across Yasvara-tracked repos and core frameworks
+    let deleted_flags = extract_deleted_aconfig_flags(diff_text);
+    for (ac, removed) in deleted_flags {
         for flag in removed {
-            if !added.is_some_and(|s| s.contains(&flag)) {
-                let yas_tag = if yasvara_aconfig_refs.contains(&flag) {
-                    " [REFERENCED BY YASVARA!]"
-                } else {
-                    ""
-                };
-                if !yas_tag.is_empty() || rk == "frameworks/base" || rk == "frameworks/native" {
-                    hits.push(format!(
-                        "[P1-ONYX-ABI-RISK] .aconfig flag deleted/renamed: `{flag}` in {ac}{yas_tag}"
-                    ));
-                }
+            let yas_tag = if yasvara_aconfig_refs.contains(&flag) {
+                " [REFERENCED BY YASVARA!]"
+            } else {
+                ""
+            };
+            if !yas_tag.is_empty()
+                || is_yasvara_tracked
+                || rk == "frameworks/base"
+                || rk == "frameworks/native"
+            {
+                hits.push(format!(
+                    "[P1-ONYX-ABI-RISK] .aconfig flag deleted/renamed: `{flag}` in {ac}{yas_tag}"
+                ));
             }
         }
     }
@@ -1635,7 +1752,12 @@ pub fn analyze_dry_run_merge(
     };
 
     // Batched git call #1: locally modified files (`local_base..HEAD`)
-    let local_out = git_nolazy(repo_dir, &["diff", "--name-only", local_base, "HEAD", "--"]).1;
+    let (rc_loc, local_out, loc_err) =
+        git_nolazy(repo_dir, &["diff", "--name-only", local_base, "HEAD", "--"]);
+    if rc_loc != 0 {
+        let diag = loc_err.lines().last().unwrap_or("diff --name-only failed").trim();
+        rep.p0_repo_state.push(format!("[P0-STATE] git diff failed: {diag}"));
+    }
     let local_files: HashSet<String> = local_out
         .lines()
         .map(|s| s.trim().to_string())
@@ -1643,11 +1765,14 @@ pub fn analyze_dry_run_merge(
         .collect();
 
     // Batched git call #2: incoming upstream changed files + status (`upstream_base..theirs_sha`)
-    let up_ns = git_nolazy(
+    let (rc_up, up_ns, up_err) = git_nolazy(
         repo_dir,
         &["diff", "--name-status", "--no-renames", upstream_base, theirs_sha, "--"],
-    )
-    .1;
+    );
+    if rc_up != 0 {
+        let diag = up_err.lines().last().unwrap_or("diff --name-status failed").trim();
+        rep.p0_repo_state.push(format!("[P0-STATE] git diff failed: {diag}"));
+    }
     let mut upstream_files: Vec<String> = Vec::new();
     let mut upstream_deleted: HashSet<String> = HashSet::new();
     for ln in up_ns.lines() {
@@ -1763,8 +1888,11 @@ pub fn analyze_dry_run_merge(
         for chunk in target_vec.chunks(200) {
             let mut args = vec!["diff", "-U2", "--no-renames", upstream_base, theirs_sha, "--"];
             args.extend(chunk.iter().map(|s| s.as_str()));
-            let (rc_diff, out_diff, _) = run_cmd("git", &args, repo_dir, None);
-            if rc_diff == 0 && !out_diff.is_empty() {
+            let (rc_diff, out_diff, err_diff) = run_cmd("git", &args, repo_dir, None);
+            if rc_diff != 0 {
+                let diag = err_diff.lines().last().unwrap_or("diff -U2 failed").trim();
+                rep.p0_repo_state.push(format!("[P0-STATE] git diff failed: {diag}"));
+            } else if !out_diff.is_empty() {
                 diff_txt.push_str(&out_diff);
                 if !diff_txt.ends_with('\n') {
                     diff_txt.push('\n');
@@ -1773,19 +1901,38 @@ pub fn analyze_dry_run_merge(
         }
     }
 
+    let is_yasvara_tracked = crate::sync::load_yasvara_snippet_paths(ws_root).contains(repo_name);
     if !diff_txt.is_empty() {
         if !yasvara_hooked_files.is_empty() {
             rep.p1_sig_drift = scan_signature_drift(&diff_txt, &yasvara_hooked_files);
         }
-        let empty_aconfig_refs = HashSet::new();
-        rep.p1_onyx_abi = scan_onyx_abi_risk(repo_name, &upstream_files, &diff_txt, &empty_aconfig_refs);
+        let deleted_aconfig = extract_deleted_aconfig_flags(&diff_txt);
+        let mut aconfig_scan_files = local_files.clone();
+        aconfig_scan_files.extend(yasvara_hooked_files.iter().cloned());
+        let yasvara_aconfig_refs =
+            find_referenced_aconfig_flags(&deleted_aconfig, repo_dir, &aconfig_scan_files);
+        rep.p1_onyx_abi = scan_onyx_abi_risk(
+            repo_name,
+            &upstream_files,
+            &diff_txt,
+            &yasvara_aconfig_refs,
+            is_yasvara_tracked,
+        );
         let trim_hints = load_trimmed_service_hints(ws_root);
         rep.gate7 = scan_gate7_qpr2_diff(repo_name, &diff_txt, &trim_hints);
     } else {
         let empty_aconfig_refs = HashSet::new();
-        rep.p1_onyx_abi = scan_onyx_abi_risk(repo_name, &upstream_files, "", &empty_aconfig_refs);
+        rep.p1_onyx_abi = scan_onyx_abi_risk(
+            repo_name,
+            &upstream_files,
+            "",
+            &empty_aconfig_refs,
+            is_yasvara_tracked,
+        );
     }
 
+    rep.p0_repo_state.sort();
+    rep.p0_repo_state.dedup();
     rep.p0_integrity.sort();
     rep.p0_integrity.dedup();
     rep.p1_yasvara.sort();
@@ -1853,7 +2000,16 @@ pub fn cmd_rom_verify(
         }
     }
 
-    let (_, diff_u2, _) = git_nolazy(dir, &["diff", "-U2", "--no-renames", pre_ref, head_ref, "--"]);
+    let (rc_diff, diff_u2, err_diff) =
+        git_nolazy(dir, &["diff", "-U2", "--no-renames", pre_ref, head_ref, "--"]);
+    if rc_diff != 0 {
+        p0_fails += 1;
+        let diag = err_diff.lines().last().unwrap_or("unknown git diff error").trim();
+        println!("  [FAIL] Gate 6 [P0] — [P0-STATE] git diff -U2 failed: {diag}");
+        println!("------------------------------------------------------------------------------------------");
+        println!("Verdict: BLOCKED ({p0_fails} P0 failure(s), {p1_warns} P1 warning(s))");
+        return 1;
+    }
 
     // ---- Gate 1 [P0 BLOCKING] — Play Integrity, Keybox, PIF & Stealth Preservation
     let mut g1_hits = scan_gate1_diff(&repo_name, &diff_u2, &deleted_files);
@@ -1991,8 +2147,16 @@ pub fn cmd_rom_verify(
     }
 
     // ---- Gate 5 [P1] — onyx (SM8735) CLO-to-AOSP Vendor ABI Bridge Watch
-    let empty_aconfig = HashSet::new();
-    let g5_hits = scan_onyx_abi_risk(&repo_name, &changed_files, &diff_u2, &empty_aconfig);
+    let deleted_aconfig = extract_deleted_aconfig_flags(&diff_u2);
+    let yasvara_aconfig_refs = find_referenced_aconfig_flags(&deleted_aconfig, dir, &yasvara_mod_files);
+    let is_yasvara_tracked = crate::sync::load_yasvara_snippet_paths(&ctx.ws_root).contains(&repo_name);
+    let g5_hits = scan_onyx_abi_risk(
+        &repo_name,
+        &changed_files,
+        &diff_u2,
+        &yasvara_aconfig_refs,
+        is_yasvara_tracked,
+    );
     if g5_hits.is_empty() {
         println!("  [PASS] Gate 5 [P1] — Zero onyx (SM8735) vendor ABI bridge collisions");
     } else {
@@ -2004,13 +2168,10 @@ pub fn cmd_rom_verify(
     }
 
     // ---- Gate 7 [P1 ADVISORY] — Pure-Performance QPR2 Hardening-Tax, Junk & Latency Radar
-    let g7_diff = if let Some(ref theirs_sha) = theirs_parent {
-        git_nolazy(dir, &["diff", "-U2", "--no-renames", pre_ref, theirs_sha, "--"]).1
-    } else {
-        diff_u2.clone()
-    };
+    // Always audit the actual merged result (`pre_ref..head_ref`) so intentionally dropped
+    // upstream hardening/junk/telemetry is not falsely reported.
     let trim_hints = load_trimmed_service_hints(&ctx.ws_root);
-    let g7 = scan_gate7_qpr2_diff(&repo_name, &g7_diff, &trim_hints);
+    let g7 = scan_gate7_qpr2_diff(&repo_name, &diff_u2, &trim_hints);
     println!(
         "  [INFO] Gate 7 [P1] — Pure-Performance QPR2 Radar: HARDENING-DROP={} | JUNK-DROP={} | LATENCY-RISK={} | INTEGRITY-WATCH={}",
         g7.hardening_drop.len(),
@@ -2063,18 +2224,47 @@ mod tests {
         assert!(hits.iter().any(|h| h.contains("YasvaraKait.start")));
         assert!(hits.iter().any(|h| h.contains("YasvaraAttestationService")));
 
-        // Boot order check: Kait placed AFTER AMS -> P0 fail
-        let bad_ss = r#"
+        // Boot order check: top-of-file imports + comments must NOT trigger false positives
+        let good_ss = r#"
+package com.android.server;
+import com.android.server.yasvara.YasvaraAttestationService;
+import com.android.server.yasvara.YasvaraBootDigestPublisher;
+import com.android.server.yasvara.kait.YasvaraKait;
+/* YasvaraAttestationService javadoc mention */
+// YasvaraBootDigestPublisher comment mention
+public final class SystemServer {
     private void startBootstrapServices(@NonNull TimingsTraceAndSlog t) {
+        mSystemServiceManager.startService(YasvaraAttestationService.class);
+        YasvaraBootDigestPublisher.publish();
+        YasvaraKait.start();
+        mActivityManagerService = ActivityManagerService.Lifecycle.startService(
+                mSystemServiceManager, atm);
+    }
+    private void startCoreServices(@NonNull TimingsTraceAndSlog t) {}
+}
+"#;
+        assert!(check_system_server_boot_order(good_ss).is_empty());
+
+        // Boot order check: Kait placed AFTER AMS + Attestation moved OUTSIDE -> 2 P0 fails
+        let bad_ss = r#"
+import com.android.server.yasvara.YasvaraAttestationService;
+import com.android.server.yasvara.YasvaraBootDigestPublisher;
+public final class SystemServer {
+    private void startBootstrapServices(@NonNull TimingsTraceAndSlog t) {
+        YasvaraBootDigestPublisher.publish();
         mActivityManagerService = ActivityManagerService.Lifecycle.startService(
                 mSystemServiceManager, atm);
         YasvaraKait.start();
     }
-    private void startCoreServices(@NonNull TimingsTraceAndSlog t) {}
+    private void startCoreServices(@NonNull TimingsTraceAndSlog t) {
+        mSystemServiceManager.startService(YasvaraAttestationService.class);
+    }
+}
 "#;
         let order_hits = check_system_server_boot_order(bad_ss);
-        assert_eq!(order_hits.len(), 1);
-        assert!(order_hits[0].contains("AFTER ActivityManagerService"));
+        assert_eq!(order_hits.len(), 2);
+        assert!(order_hits.iter().any(|h| h.contains("AFTER ActivityManagerService")));
+        assert!(order_hits.iter().any(|h| h.contains("OUTSIDE startBootstrapServices")));
 
         // Proguard keep-rule drop check
         let pre_pg = "-keep class com.android.server.yasvara.YasvaraIntegrityNative { *; }\n";
@@ -2165,13 +2355,62 @@ cc_library_shared {
 -flag {
 -    name: "legacy_blur_flag"
 -}
+-flag {
+-    name: "extra_settings_flag"
+-}
 "#;
-        let mut refs = HashSet::new();
-        refs.insert("legacy_blur_flag".to_string());
-        let hits = scan_onyx_abi_risk("frameworks/native", &changed, ac_diff, &refs);
+        // Verify wired helper extracts deleted flags and matches camelCase & snake_case refs on disk
+        let tmp = std::env::temp_dir().join(format!("kawal_g5_aconfig_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).expect("mkdir");
+        fs::write(
+            tmp.join("src/YasvaraBlurHook.java"),
+            "class YasvaraBlurHook { boolean ok() { return Flags.legacyBlurFlag(); } }\n",
+        )
+        .expect("write");
+
+        let deleted = extract_deleted_aconfig_flags(ac_diff);
+        let mut yas_files = HashSet::new();
+        yas_files.insert("src/YasvaraBlurHook.java".to_string());
+        let refs = find_referenced_aconfig_flags(&deleted, &tmp, &yas_files);
+        assert!(refs.contains("legacy_blur_flag"));
+        assert!(!refs.contains("extra_settings_flag"));
+
+        let hits = scan_onyx_abi_risk("frameworks/native", &changed, ac_diff, &refs, true);
         assert!(hits.iter().any(|h| h.contains("KawaseBlurFilter.cpp")));
         assert!(hits.iter().any(|h| h.contains("SurfaceFlinger.cpp")));
         assert!(hits.iter().any(|h| h.contains("legacy_blur_flag") && h.contains("REFERENCED BY YASVARA")));
+
+        // Verify yasvara.xml-tracked repos outside frameworks/base & frameworks/native still report deleted .aconfig flags
+        let tracked_hits = scan_onyx_abi_risk("packages/apps/Settings", &[], ac_diff, &HashSet::new(), true);
+        assert!(tracked_hits.iter().any(|h| h.contains("extra_settings_flag")));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_analyze_dry_run_merge_fails_loudly_on_git_diff_error() {
+        let tmp = std::env::temp_dir().join(format!("kawal_diff_err_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("mkdir");
+        assert_eq!(run_cmd("git", &["init", "-q"], &tmp, None).0, 0);
+        let _ = run_cmd("git", &["config", "user.email", "t@t"], &tmp, None);
+        let _ = run_cmd("git", &["config", "user.name", "t"], &tmp, None);
+        fs::write(tmp.join("a.txt"), "ok\n").expect("write");
+        assert_eq!(run_cmd("git", &["add", "a.txt"], &tmp, None).0, 0);
+        assert_eq!(run_cmd("git", &["commit", "-q", "--no-gpg-sign", "-m", "init"], &tmp, None).0, 0);
+
+        let rep = analyze_dry_run_merge(
+            &tmp,
+            &tmp,
+            "frameworks/base",
+            "0000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000",
+            "HEAD",
+        );
+        assert!(rep.has_p0());
+        assert!(rep.p0_repo_state.iter().any(|h| h.contains("[P0-STATE] git diff failed:")));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
